@@ -22,8 +22,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -301,7 +301,7 @@ static class MouseLogi
     public static void Definir(string nome, Ajustes a) { lock (ajustes) ajustes[nome] = a; Versao++; }
     public static Ajustes EmUso() { Info i; return De(Atual(out i)); }
 
-    public class Info { public DateTime Visto; public bool Forca, Polegar, Receptor; public int Bateria = -1; }
+    public class Info { public DateTime Visto, Usado; public bool Forca, Polegar, Receptor; public int Bateria = -1; }
     static readonly Dictionary<string, Info> vistos = new Dictionary<string, Info>();
     public static Info Visto(string nome) { lock (vistos) { Info i; return vistos.TryGetValue(nome, out i) ? i : null; } }
     // the same mouse can come and go between Bluetooth and the receiver: the connection that answered last counts
@@ -317,13 +317,13 @@ static class MouseLogi
         lock (vistos) foreach (var p in vistos) if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20) r[p.Key] = p.Value;
         return r;
     }
-    // the mouse that answered most recently is the one in use
+    // the one in use is the mouse whose buttons or wheel were touched last; before that, the one that answered last
     public static string Atual(out Info info)
     {
         info = null; string nome = "";
         lock (vistos)
             foreach (var p in vistos)
-                if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20 && (info == null || p.Value.Visto > info.Visto)) { nome = p.Key; info = p.Value; }
+                if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20 && (info == null || p.Value.Usado > info.Usado || p.Value.Usado == info.Usado && p.Value.Visto > info.Visto)) { nome = p.Key; info = p.Value; }
         return nome;
     }
 
@@ -350,6 +350,7 @@ static class MouseLogi
     class Conexao : IDisposable
     {
         FileStream fs; int tam; byte[] buf; System.Threading.Tasks.Task<int> leitura;
+        readonly Queue<byte[]> guardadas = new Queue<byte[]>(); // button and wheel events that came while waiting for an answer
         public byte Indice = 0xFF; // 0xFF = Bluetooth; 1 to 6 = USB receiver
         public static Conexao Abrir(string caminho)
         {
@@ -369,6 +370,11 @@ static class MouseLogi
         }
         public byte[] Ler(int ms)
         {
+            if (guardadas.Count > 0) return guardadas.Dequeue();
+            return LerDireto(ms);
+        }
+        byte[] LerDireto(int ms)
+        {
             if (leitura == null) { buf = new byte[tam]; leitura = fs.ReadAsync(buf, 0, tam); }
             if (!leitura.Wait(ms)) return null;
             int n = leitura.Result; leitura = null;
@@ -379,7 +385,7 @@ static class MouseLogi
         {
             Enviar(0, 0, (byte)(id >> 8), (byte)id);
             var fim = DateTime.Now.AddSeconds(2);
-            while (DateTime.Now < fim) { var r = Ler(2000); if (r != null && r[0] == 0x11 && r[1] == Indice && r[2] == 0 && r[3] == 0x07) return r[4]; }
+            while (DateTime.Now < fim) { var r = LerDireto(2000); if (r != null && r[0] == 0x11 && r[1] == Indice && r[2] == 0 && r[3] == 0x07) return r[4]; Guardar(r); }
             return 0;
         }
         public byte[] Perguntar(byte indice, int funcao, params byte[] args)
@@ -388,10 +394,16 @@ static class MouseLogi
             var fim = DateTime.Now.AddSeconds(2);
             while (DateTime.Now < fim)
             {
-                var r = Ler(2000);
+                var r = LerDireto(2000);
                 if (r != null && r[0] == 0x11 && r[1] == Indice && r[2] == indice && r[3] == (byte)((funcao << 4) | 0x07)) return (byte[])r.Clone();
+                Guardar(r);
             }
             return null;
+        }
+        // a notification from this mouse (software id 0) that isn't the answer: kept for the main loop, so no click is lost
+        void Guardar(byte[] r)
+        {
+            if (r != null && r[0] == 0x11 && r[1] == Indice && (r[3] & 0x0F) == 0 && guardadas.Count < 64) guardadas.Enqueue((byte[])r.Clone());
         }
         public void Dispose() { fs.Dispose(); }
     }
@@ -482,7 +494,7 @@ static class MouseLogi
 
     static void Escutar(Conexao m, byte botoes, byte dpi, string nome, Info info, byte catraca, byte antiga, byte roda, int passos)
     {
-        int sobra = 0, versao = Versao, gravada = -1; bool desviada = false;
+        int sobra = 0, versao = Versao; bool desviada = false;
         byte pilha = m.Recurso(0x1004), pilhaAntiga = pilha == 0 ? m.Recurso(0x1000) : (byte)0; DateTime lerPilha = DateTime.MinValue;
             var apertados = new List<int>(); DateTime renovar = DateTime.MinValue;
             while (Ligado)
@@ -508,15 +520,21 @@ static class MouseLogi
                     if (dpi != 0) m.Perguntar(dpi, 3, 0, (byte)(d >> 8), (byte)d);
                     // mode 2 = ratchet on; "solta" is the spin speed that frees the wheel (255 = never)
                     byte solta = (byte)(aj.Soltar ? aj.Limiar : 255);
-                    byte[] feito = catraca != 0 ? m.Perguntar(catraca, 2, 2, solta, (byte)aj.Forca)
-                        : antiga != 0 ? m.Perguntar(antiga, 1, 2, solta, solta) : null;
-                    if (solta != gravada) { gravada = solta; Log.Escrever("mouse: ratchet release=" + solta + (feito == null ? " NO answer" : " confirmed " + feito[5])); }
+                    // writing it makes the motor click under the finger: reads first and writes only if the mouse lost it (turned off, for example)
+                    byte[] lida = catraca != 0 ? m.Perguntar(catraca, 1) : antiga != 0 ? m.Perguntar(antiga, 0) : null;
+                    bool igual = lida != null && lida[5] == solta && (catraca == 0 || !info.Forca || lida[6] == (byte)aj.Forca);
+                    if ((catraca != 0 || antiga != 0) && !igual)
+                    {
+                        byte[] feito = catraca != 0 ? m.Perguntar(catraca, 2, 2, solta, (byte)aj.Forca) : m.Perguntar(antiga, 1, 2, solta, solta);
+                        Log.Escrever("mouse: ratchet release=" + solta + " written to " + nome + (lida == null ? " (no reading)" : " (it had " + lida[5] + ")") + (feito == null ? ", NO answer" : ", confirmed " + feito[5]));
+                    }
                     // smooth scrolling: the wheel reports to the app in small steps (3 = diverted + high resolution)
                     if (roda != 0 && (aj.Suave || desviada)) { m.Perguntar(roda, 2, (byte)(aj.Suave ? 3 : 0)); desviada = aj.Suave; }
                     renovar = DateTime.Now.AddSeconds(8);
                 }
                 var r = m.Ler(1000);
                 if (r != null && r[0] == 0x11 && r[1] == m.Indice) Respondeu(nome, info);
+                if (r != null && r[0] == 0x11 && r[1] == m.Indice && r[3] == 0x00 && (r[2] == botoes || (roda != 0 && r[2] == roda))) info.Usado = DateTime.Now;
                 if (r != null && r[0] == 0x11 && r[1] == m.Indice && roda != 0 && r[2] == roda && r[3] == 0x00)
                 {
                     sobra += (short)((r[5] << 8) | r[6]) * 120;
