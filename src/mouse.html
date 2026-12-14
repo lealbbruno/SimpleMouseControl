@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow:hidden;user-select:none}
+body{font:13px/1.35 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+ --bg:#2c2c2c;--card:#383838;--borda:#454545;--txt:#fff;--fraco:#bdbdbd;--ac:#4cc2ff;--act:#000;--r:6px;
+ background:var(--bg);color:var(--txt);padding:16px;min-height:100vh}
+body.win-claro{--bg:#f3f3f3;--card:#fdfdfd;--borda:#e0e0e0;--txt:#1a1a1a;--fraco:#5c5c5c;--ac:#0067c0;--act:#fff}
+button,select{font:inherit;color:inherit;cursor:pointer}
+.fi{font-family:"Segoe Fluent Icons","Segoe MDL2 Assets";font-style:normal;font-size:18px;line-height:1}
+#painel>div{display:flex;flex-direction:column;gap:14px;min-width:0}
+#painel.sub{display:flex;flex-direction:column;gap:8px}
+.cab{display:flex;align-items:center;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--borda)}
+.cab b{flex:1;font-size:15px}
+.sw{width:40px;height:20px;border-radius:99px;border:1px solid var(--fraco);background:none;position:relative;flex:none}
+.sw:after{content:"";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:var(--fraco)}
+.sw.on{background:var(--ac);border-color:var(--ac)}
+.sw.on:after{left:23px;background:var(--act)}
+input[type=range]{flex:1;accent-color:var(--ac);min-width:0}
+.titulo{font-weight:600;font-size:12px;color:var(--fraco);display:flex;justify-content:space-between;align-items:center;gap:8px}
+#painel>div.cab{flex-direction:row;align-items:center;gap:10px}
+#painel.mouse{gap:6px}
+#painel.mouse>div.cab{align-items:center;border:0;padding-bottom:4px}
+.mouse .cab b{font-size:18px}
+.mouse .cab small{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:400;color:var(--fraco)}
+.bola{width:8px;height:8px;border-radius:50%;background:var(--fraco)}
+.bola.viva{background:#5ccf7a}
+#painel.mouse>div.ajuste{flex-direction:row;align-items:center;gap:10px;background:var(--card);border:1px solid var(--borda);border-radius:var(--r);padding:8px 12px;min-height:42px}
+.ajuste>.fi{width:20px;text-align:center;font-size:15px}
+.ajuste>span:first-of-type{flex:1;min-width:0}
+.ajuste small{display:block;color:var(--fraco);font-size:11px}
+.ajuste input[type=range]{flex:0 0 140px}
+.ajuste b{width:40px;text-align:right;font-weight:400;font-variant-numeric:tabular-nums}
+.marcas{display:flex;gap:4px;flex:none}
+.marca{background:var(--borda);border:1px solid var(--borda);border-radius:var(--r);padding:4px 9px;font-size:12px}
+.marca.on{background:var(--ac);color:var(--act);border-color:var(--ac)}
+.adicionar{display:flex;justify-content:center;align-items:center;gap:8px;background:var(--card);border:1px dashed var(--fraco);border-radius:var(--r);padding:9px}
+.adicionar .fi{font-size:14px}
+#painel.mouse>button.escolha{display:flex;align-items:center;gap:10px;text-align:left;background:none;border:1px solid var(--borda);border-radius:var(--r);padding:7px 12px}
+#painel.mouse>button.escolha.sel{background:var(--card);border-color:var(--ac)}
+.escolha>span{flex:1}
+.escolha em{font-style:normal;font-size:11px;color:var(--ac)}
+#painel.mouse>.titulo{margin-top:6px}
+.ic{background:none;border:0;padding:2px 6px}
+.ic:active{transform:scale(.94)}
+</style>
+</head>
+<body>
+<div id="painel" class="sub mouse"></div>
+<script>
+const PT=document.documentElement.lang.startsWith('pt'),T=(pt,en)=>PT?pt:en;
+const host=window.chrome&&window.chrome.webview;
+const enviar=o=>host&&host.postMessage(JSON.stringify(o));
+const ic=c=>`<i class="fi">&#x${c};</i>`;
+const esc=t=>String(t).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`); // device names come from outside
+let E=null,mouses=null,anterior='';
+// redraws only when something changed
+function pintar(h){if(h!==anterior){anterior=h;document.getElementById('painel').innerHTML=h}}
+function desenha(){
+ if(!E)return;
+ const m=E,p=document.getElementById('painel');
+ document.body.className=E.escuro?'':'win-claro';
+ const linha=(c,texto,controle,nota)=>`<div class="ajuste">${ic(c)}<span>${texto}${nota?`<small>${nota}</small>`:''}</span>${controle}</div>`;
+ const barra=(k,min,max,passo,v,fim)=>`<input type="range" min="${min}" max="${max}" step="${passo}" value="${v}" data-m="${k}" data-fim="${fim}"><b>${v}${fim}</b>`;
+ const chave=k=>`<button class="sw ${m[k]?'on':''}" data-a="mouse" data-v="${k}"></button>`;
+ const botao=(k,n)=>`<button class="marca ${m[k]?'on':''}" data-a="mouse" data-v="${k}">${n}</button>`;
+ // mouse list: the selected one is what the settings below change
+ const lista=(mouses||[]).slice();if(!lista.some(i=>i.nome===m.nome))lista.unshift({nome:m.nome,ligado:m.emUso===m.nome});
+ const meus=lista.map(i=>`<button class="ajuste escolha ${i.nome===m.nome?'sel':''}" data-a="escolher" data-v="${esc(i.nome)}">${ic('E962')}<span>${esc(i.nome)}<small>${i.ligado?T('Conectado','Connected'):T('Desconectado','Disconnected')}${i.bateria!==undefined?` · ${T('bateria','battery')} ${i.bateria}%`:''}</small></span>${i.nome===m.nome?`<em>${T('ajustando','adjusting')}</em>`:''}<i class="bola ${i.ligado?'viva':''}"></i></button>`).join('');
+ pintar(`<div class="cab"><b>Mouse<small>${T('Toque num mouse para ajustar só ele','Click a mouse to adjust only that one')}</small></b><button class="ic" data-a="fechar" title="${T('Fechar','Close')}">${ic('E711')}</button></div>
+  ${meus}
+  <div class="titulo">${T('Ajustes só do','Settings for')} ${esc(m.nome)}${T('',' only')}</div>
+  ${linha('E767',T('Volume por volta','Volume per turn'),barra('volume',10,100,5,m.volume,'%'))}
+  ${linha('E962',T('Força de rolagem','Scroll force'),barra('forca',1,100,1,m.forca,'%'),m.temForca?'':T('Este mouse não tem força ajustável','This mouse has no adjustable force'))}
+  ${linha('E8B0',T('Velocidade do ponteiro','Pointer speed'),barra('dpi',400,m.nome.includes('2S')?4000:8000,50,m.dpi,''))}
+  ${linha('E768',T('Play e pause','Play and pause'),`<span class="marcas">${m.temPolegar?botao('gestos',T('Gestos','Gesture'))+botao('topo',T('Topo','Top'))+botao('polegar',T('Polegar','Thumb')):botao('gestos',T('Polegar','Thumb'))+botao('topo',T('Topo','Top'))}</span>`)}
+  ${linha('EC4A',T('Rolagem suave','Smooth scrolling'),chave('suave'))}
+  ${linha('E72C',T('Soltar a catraca ao girar rápido','Free the wheel on a fast spin'),chave('soltar'))}
+  ${m.soltar?linha('E916',T('Giro para soltar','Spin needed to free it'),barra('limiar',1,20,1,m.limiar,''),T('Menor = solta com menos força','Lower = frees with less force')):''}
+  ${linha('E8CB',T('Inverter volume','Invert volume'),chave('inverter'))}
+  <div class="titulo">${T('Geral (vale para todos)','General (applies to all)')}</div>
+  ${linha('E962',T('Controlar o mouse','Control the mouse'),chave('ligado'))}
+  ${linha('E71D',T('Iniciar com o Windows','Start with Windows'),chave('inicia'))}
+  ${linha('E711',T('Fechar o Options+ sempre que ele abrir','Close Options+ whenever it opens'),chave('options'))}
+  <button class="adicionar" data-a="adicionar">${ic('E710')} ${T('Adicionar dispositivo','Add device')}</button>`);
+ requestAnimationFrame(()=>enviar({a:'altura',v:Math.ceil(p.getBoundingClientRect().bottom+16)}));
+}
+// while the window is open, checks which mice are connected
+setInterval(()=>{if(document.visibilityState==='visible'){enviar({a:'atualizar'});enviar({a:'lista'})}},5000);
+document.addEventListener('contextmenu',e=>e.preventDefault());
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||!b.dataset.a)return;
+ if(b.dataset.a==='mouse'){b.classList.toggle('on');enviar({a:'mouse',m:E.nome,k:b.dataset.v,v:''});return}
+ enviar({a:b.dataset.a,v:b.dataset.v});
+});
+document.addEventListener('input',e=>{if(e.target.dataset.m)e.target.nextElementSibling.textContent=e.target.value+e.target.dataset.fim});
+document.addEventListener('change',e=>{if(e.target.dataset.m)enviar({a:'mouse',m:E.nome,k:e.target.dataset.m,v:e.target.value})});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')enviar({a:'fechar'})});
+if(host){host.addEventListener('message',e=>{
+ const d=e.data;
+ if(d.abrir){enviar({a:'lista'});return}
+ if(d.lista){mouses=d.itens.filter(i=>/MX/i.test(i.nome));desenha();return}
+ E=d;desenha();
+});enviar({a:'pronto'})}
+</script>
+</body>
+</html>

@@ -1,0 +1,763 @@
+// Settings for Logitech MX Master mice: play/pause on the buttons, thumb wheel as volume,
+// smooth scrolling and an adjustable ratchet, without Logi Options+.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Enumeration;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
+using Dic = System.Collections.Generic.Dictionary<string, object>;
+using Timer = System.Windows.Forms.Timer;
+
+[assembly: AssemblyTitle("SimpleMouseControl")]
+[assembly: AssemblyProduct("SimpleMouseControl")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+/* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
+static class Idioma
+{
+    public static readonly bool PT = Escolher();
+    static bool Escolher()
+    {
+        var a = Environment.GetCommandLineArgs(); int i = Array.IndexOf(a, "--lang");
+        return (i > 0 && i + 1 < a.Length ? a[i + 1] : System.Globalization.CultureInfo.CurrentUICulture.Name).StartsWith("pt", StringComparison.OrdinalIgnoreCase);
+    }
+    public static string T(string pt, string en) { return PT ? pt : en; }
+}
+
+static class Nativo
+{
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string classe, string titulo);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr depois, int x, int y, int cx, int cy, uint flags);
+    [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(int de, int para, bool ligar);
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    public static void PegarFoco(IntPtr h)
+    {
+        if (GetForegroundWindow() == h) return;
+        int outra = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), minha = GetCurrentThreadId();
+        AttachThreadInput(minha, outra, true); SetForegroundWindow(h); AttachThreadInput(minha, outra, false);
+    }
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint dado, UIntPtr extra);
+}
+
+static class Log
+{
+    public static string Pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimpleMouseControl");
+    public static void Escrever(string t)
+    {
+        try
+        {
+            Directory.CreateDirectory(Pasta);
+            string f = Path.Combine(Pasta, "log.txt");
+            if (File.Exists(f) && new FileInfo(f).Length > 500000) File.Delete(f);
+            File.AppendAllText(f, DateTime.Now.ToString("dd/MM HH:mm:ss ") + t + Environment.NewLine);
+        }
+        catch { }
+    }
+}
+
+
+/* paired Bluetooth devices, to show which mice exist and their battery */
+static class Listas
+{
+    static T Esperar<T>(Windows.Foundation.IAsyncOperation<T> op)
+    {
+        for (int i = 0; op.Status == Windows.Foundation.AsyncStatus.Started && i < 500; i++) Thread.Sleep(20);
+        return op.GetResults();
+    }
+    public static List<Dic> Bluetooth()
+    {
+        var achados = new Dictionary<string, Dic>();
+        var seletores = new[] { BluetoothDevice.GetDeviceSelectorFromPairingState(true), BluetoothLEDevice.GetDeviceSelectorFromPairingState(true) };
+        for (int i = 0; i < 2; i++)
+            foreach (var d in Esperar(DeviceInformation.FindAllAsync(seletores[i], new[] { "System.Devices.Aep.IsConnected", "System.Devices.Aep.DeviceAddress" })))
+            {
+                object c; bool ligado = d.Properties.TryGetValue("System.Devices.Aep.IsConnected", out c) && c is bool && (bool)c;
+                if (d.Name == "") continue;
+                object e; string end = d.Properties.TryGetValue("System.Devices.Aep.DeviceAddress", out e) ? Convert.ToString(e) : "";
+                if (!achados.ContainsKey(d.Name)) achados[d.Name] = new Dic { { "nome", d.Name }, { "ligado", ligado }, { "audio", i == 0 }, { "end", end } };
+                else if (ligado) achados[d.Name]["ligado"] = true;
+            }
+        var pilhas = BateriaBluetooth.Ler();
+        foreach (var x in achados)
+        {
+            object[] p;
+            if (pilhas.TryGetValue(x.Key, out p)) { x.Value["bateria"] = p[0]; x.Value["lida"] = p[1]; }
+        }
+        var lista = new List<Dic>(achados.Values);
+        lista.Sort((a, b) => (bool)a["ligado"] != (bool)b["ligado"] ? ((bool)a["ligado"] ? -1 : 1) : string.Compare((string)a["nome"], (string)b["nome"]));
+        return lista;
+    }
+}
+
+/* Bluetooth device battery: the same figure shown in Windows Settings */
+static class BateriaBluetooth
+{
+    [StructLayout(LayoutKind.Sequential)] struct Info { public int tamanho; public Guid classe; public int inst; public IntPtr r; }
+    [StructLayout(LayoutKind.Sequential)] struct ChaveProp { public Guid conjunto; public int id; }
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern IntPtr SetupDiGetClassDevs(IntPtr classe, string enumerador, IntPtr janela, int flags);
+    [DllImport("setupapi.dll")] static extern bool SetupDiEnumDeviceInfo(IntPtr lista, int i, ref Info d);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern bool SetupDiGetDeviceRegistryProperty(IntPtr lista, ref Info d, int prop, out int tipo, byte[] buf, int tam, out int preciso);
+    [DllImport("setupapi.dll", EntryPoint = "SetupDiGetDevicePropertyW")] static extern bool SetupDiGetDeviceProperty(IntPtr lista, ref Info d, ref ChaveProp k, out int tipo, byte[] buf, int tam, out int preciso, int flags);
+    [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr lista);
+
+    static byte[] Prop(IntPtr lista, ref Info d, int id)
+    {
+        var k = new ChaveProp { conjunto = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), id = id };
+        var b = new byte[16]; int tipo, n;
+        return SetupDiGetDeviceProperty(lista, ref d, ref k, out tipo, b, b.Length, out n, 0) ? b : null;
+    }
+
+    // device name -> [percentage, when it was read]
+    public static Dictionary<string, object[]> Ler()
+    {
+        var r = new Dictionary<string, object[]>();
+        foreach (var enumerador in new[] { "BTHENUM", "BTHLE" })
+        {
+            IntPtr lista = SetupDiGetClassDevs(IntPtr.Zero, enumerador, IntPtr.Zero, 4);
+            if (lista == new IntPtr(-1)) continue;
+            var d = new Info(); d.tamanho = Marshal.SizeOf(typeof(Info));
+            for (int i = 0; SetupDiEnumDeviceInfo(lista, i, ref d); i++)
+            {
+                var nivel = Prop(lista, ref d, 2); if (nivel == null || nivel[0] > 100) continue;
+                var nome = new byte[512]; int tipo, n;
+                if (!SetupDiGetDeviceRegistryProperty(lista, ref d, 12, out tipo, nome, nome.Length, out n)) continue;
+                string s = Encoding.Unicode.GetString(nome, 0, Math.Max(0, n - 2)).TrimEnd('\0').Replace(" Hands-Free AG", "");
+                var data = Prop(lista, ref d, 7); string quando = "";
+                if (data != null) { long f = BitConverter.ToInt64(data, 0); if (f > 0) quando = DateTime.FromFileTime(f).ToString("dd/MM HH:mm"); }
+                r[s] = new object[] { (int)nivel[0], quando };
+            }
+            SetupDiDestroyDeviceInfoList(lista);
+        }
+        return r;
+    }
+}
+
+/* thumb wheel: becomes the volume while an MX Master is connected */
+static class RodaLateral
+{
+    delegate IntPtr Gancho(int codigo, IntPtr msg, IntPtr dados);
+    [StructLayout(LayoutKind.Sequential)] struct Ponto { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse { public Ponto pt; public int dado, flags, tempo; public IntPtr extra; }
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int tipo, Gancho g, IntPtr modulo, int thread);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int codigo, IntPtr msg, IntPtr dados);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string nome);
+    static IntPtr instalado; static Gancho gancho;
+    static double resto; static int sinal;
+
+    public static void Iniciar()
+    {
+        // own thread: the mouse doesn't stutter if the window is busy
+        var t = new Thread(() =>
+        {
+            gancho = Ver;
+            Action instalar = () =>
+            {
+                if (instalado != IntPtr.Zero) UnhookWindowsHookEx(instalado);
+                instalado = SetWindowsHookEx(14, gancho, GetModuleHandle(null), 0);
+                if (instalado == IntPtr.Zero) Log.Escrever("thumb wheel: could not watch the mouse");
+            };
+            instalar();
+            // Windows may silently drop the hook when the system stalls: reinstall it from time to time
+            var renovar = new Timer(); renovar.Interval = 20000; renovar.Tick += (s, e) => instalar(); renovar.Start();
+            Application.Run();
+        });
+        t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start();
+    }
+
+    static IntPtr Ver(int codigo, IntPtr msg, IntPtr dados)
+    {
+        if (codigo >= 0)
+        {
+            if (msg.ToInt32() == 0x20E && MouseLogi.Ligado && MouseLogi.Conectado)
+            {
+                var w = (Mouse)Marshal.PtrToStructure(dados, typeof(Mouse));
+                int delta = (short)(w.dado >> 16);
+                // the mouse wheel sends whole steps of 120; touchpads send fractional values and keep scrolling
+                if (delta != 0 && delta % 120 == 0)
+                {
+                    var aj = MouseLogi.EmUso();
+                    byte tecla = (delta < 0) != aj.Inverter ? (byte)0xAF : (byte)0xAE;
+                    double novo = Math.Abs(delta) / 120.0 * aj.Volume / 40.0;
+                    if (Math.Sign(delta) != sinal) { resto = 0; sinal = Math.Sign(delta); }
+                    resto += novo;
+                    int passos = Math.Min(10, (int)resto); resto -= passos;
+                    ThreadPool.QueueUserWorkItem(o =>
+                    {
+                        for (int i = 0; i < passos; i++) { Nativo.keybd_event(tecla, 0, 1, UIntPtr.Zero); Nativo.keybd_event(tecla, 0, 3, UIntPtr.Zero); }
+                    });
+                    return new IntPtr(1);
+                }
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero, codigo, msg, dados);
+    }
+}
+
+/* Logitech MX mouse (HID++): the gesture and top buttons play/pause, and the DPI is kept */
+static class MouseLogi
+{
+    [StructLayout(LayoutKind.Sequential)] struct Itf { public int size; public Guid g; public int flags; public IntPtr r; }
+    [StructLayout(LayoutKind.Sequential)] struct Caps { public short usage, page, inLen, outLen, featLen; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 27)] public short[] resto; }
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr p);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr p);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr p, out Caps c);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr e, IntPtr w, int f);
+    [DllImport("setupapi.dll")] static extern bool SetupDiEnumDeviceInterfaces(IntPtr l, IntPtr d, ref Guid g, int i, ref Itf itf);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, EntryPoint = "SetupDiGetDeviceInterfaceDetailW")] static extern bool Detalhe(IntPtr l, ref Itf itf, IntPtr det, int tam, out int preciso, IntPtr d);
+    [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint acesso, int share, IntPtr s, int cria, int flags, IntPtr t);
+
+    public static volatile bool Ligado = true;
+    public static volatile bool Conectado, FecharOptions;
+    public static volatile int Versao;
+
+    public class Ajustes
+    {
+        public int Dpi = 3050, Volume = 40, Forca = 100, Limiar = 8; // Limiar: spin that releases the ratchet (lower = releases more easily)
+        public bool Gestos = true, Topo = true, Polegar = true, Suave = true, Soltar = true, Inverter;
+    }
+    static readonly Dictionary<string, Ajustes> ajustes = new Dictionary<string, Ajustes>();
+    public static Ajustes De(string nome)
+    {
+        lock (ajustes)
+        {
+            Ajustes a;
+            if (!ajustes.TryGetValue(nome, out a)) ajustes[nome] = a = new Ajustes { Dpi = nome.Contains("2S") ? 2400 : 3050 };
+            return a;
+        }
+    }
+    public static void Definir(string nome, Ajustes a) { lock (ajustes) ajustes[nome] = a; Versao++; }
+    public static Ajustes EmUso() { Info i; return De(Atual(out i)); }
+
+    public class Info { public DateTime Visto; public bool Forca, Polegar; }
+    static readonly Dictionary<string, Info> vistos = new Dictionary<string, Info>();
+    public static Info Visto(string nome) { lock (vistos) { Info i; return vistos.TryGetValue(nome, out i) ? i : null; } }
+    // the mouse that answered most recently is the one in use
+    public static string Atual(out Info info)
+    {
+        info = null; string nome = "";
+        lock (vistos)
+            foreach (var p in vistos)
+                if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20 && (info == null || p.Value.Visto > info.Visto)) { nome = p.Key; info = p.Value; }
+        return nome;
+    }
+
+    static List<string> Caminhos()
+    {
+        var r = new List<string>(); Guid g; HidD_GetHidGuid(out g);
+        IntPtr lista = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+        var itf = new Itf(); itf.size = Marshal.SizeOf(typeof(Itf));
+        for (int i = 0; SetupDiEnumDeviceInterfaces(lista, IntPtr.Zero, ref g, i, ref itf); i++)
+        {
+            int n; Detalhe(lista, ref itf, IntPtr.Zero, 0, out n, IntPtr.Zero);
+            IntPtr det = Marshal.AllocHGlobal(n); Marshal.WriteInt32(det, 8);
+            if (Detalhe(lista, ref itf, det, n, out n, IntPtr.Zero))
+            {
+                string c = Marshal.PtrToStringUni(IntPtr.Add(det, 4));
+                if (c.ToLower().Contains("046d")) r.Add(c);
+            }
+            Marshal.FreeHGlobal(det);
+        }
+        SetupDiDestroyDeviceInfoList(lista);
+        return r;
+    }
+
+    class Conexao : IDisposable
+    {
+        FileStream fs; int tam; byte[] buf; System.Threading.Tasks.Task<int> leitura;
+        public byte Indice = 0xFF; // 0xFF = Bluetooth; 1 to 6 = USB receiver
+        public static Conexao Abrir(string caminho)
+        {
+            var h = CreateFile(caminho, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+            if (h.IsInvalid) return null;
+            IntPtr pre; Caps c;
+            if (!HidD_GetPreparsedData(h, out pre)) { h.Close(); return null; }
+            HidP_GetCaps(pre, out c); HidD_FreePreparsedData(pre);
+            if ((c.page & 0xFF00) != 0xFF00 || c.outLen < 20) { h.Close(); return null; }
+            return new Conexao { tam = c.outLen, fs = new FileStream(h, FileAccess.ReadWrite, c.outLen, true) };
+        }
+        public void Enviar(byte indice, int funcao, params byte[] args)
+        {
+            var b = new byte[tam]; b[0] = 0x11; b[1] = Indice; b[2] = indice; b[3] = (byte)((funcao << 4) | 0x07);
+            Array.Copy(args, 0, b, 4, args.Length);
+            fs.Write(b, 0, b.Length); fs.Flush();
+        }
+        public byte[] Ler(int ms)
+        {
+            if (leitura == null) { buf = new byte[tam]; leitura = fs.ReadAsync(buf, 0, tam); }
+            if (!leitura.Wait(ms)) return null;
+            int n = leitura.Result; leitura = null;
+            if (n <= 0) throw new IOException("mouse disconnected");
+            return buf;
+        }
+        public byte Recurso(int id)
+        {
+            Enviar(0, 0, (byte)(id >> 8), (byte)id);
+            var fim = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < fim) { var r = Ler(2000); if (r != null && r[0] == 0x11 && r[1] == Indice && r[2] == 0 && r[3] == 0x07) return r[4]; }
+            return 0;
+        }
+        public byte[] Perguntar(byte indice, int funcao, params byte[] args)
+        {
+            Enviar(indice, funcao, args);
+            var fim = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < fim)
+            {
+                var r = Ler(2000);
+                if (r != null && r[0] == 0x11 && r[1] == Indice && r[2] == indice && r[3] == (byte)((funcao << 4) | 0x07)) return (byte[])r.Clone();
+            }
+            return null;
+        }
+        public void Dispose() { fs.Dispose(); }
+    }
+
+    static readonly HashSet<string> atendidos = new HashSet<string>();
+    static int ativos;
+
+    public static void Iniciar()
+    {
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    if (Ligado)
+                        foreach (var c in Caminhos())
+                        {
+                            string caminho = c;
+                            lock (atendidos) { if (!atendidos.Add(caminho)) continue; }
+                            var a = new Thread(() =>
+                            {
+                                try { Atender(caminho); }
+                                catch (Exception e) { Log.Escrever("mouse: " + e.Message); }
+                                lock (atendidos) atendidos.Remove(caminho);
+                            });
+                            a.IsBackground = true; a.Start();
+                        }
+                }
+                catch (Exception e) { Log.Escrever("mouse: " + e.Message); }
+                Thread.Sleep(4000);
+            }
+        });
+        t.IsBackground = true; t.Start();
+    }
+
+    static void Atender(string caminho)
+    {
+        using (var m = Conexao.Abrir(caminho))
+        {
+            if (m == null) return;
+            // directly over Bluetooth or, if it doesn't answer, through the USB receiver
+            byte botoes = m.Recurso(0x1B04);
+            for (byte n = 1; botoes == 0 && !caminho.ToLower().Contains("00001812") && n <= 6; n++) { m.Indice = n; botoes = m.Recurso(0x1B04); }
+            if (botoes == 0) return;
+            byte dpi = m.Recurso(0x2201);
+            string nome = Nome(m);
+            if (!nome.Contains("MX Master")) return; // keyboards and other devices are left as they are
+            nome = nome.Replace("Wireless Mouse ", "");
+            var info = new Info { Visto = DateTime.Now };
+            // ratchet: newer models use 0x2111 (some with adjustable force), the 2S uses 0x2110
+            byte catraca = m.Recurso(0x2111), antiga = catraca == 0 ? m.Recurso(0x2110) : (byte)0;
+            if (catraca != 0) { var c = m.Perguntar(catraca, 0); info.Forca = c != null && (c[4] & 1) != 0; }
+            byte roda = m.Recurso(0x2121); int passos = 8;
+            if (roda != 0) { var cap = m.Perguntar(roda, 0); if (cap != null && cap[4] > 0) passos = cap[4]; else roda = 0; }
+            var quantos = m.Perguntar(botoes, 0);
+            for (int k = 0; quantos != null && k < quantos[4]; k++)
+            {
+                var c = m.Perguntar(botoes, 1, (byte)k);
+                if (c != null && ((c[4] << 8) | c[5]) == 0x01A0) info.Polegar = true;
+            }
+            Log.Escrever("mouse: features ratchet=" + catraca + " old=" + antiga + " wheel=" + roda);
+            lock (vistos) vistos[nome] = info;
+            Log.Escrever("mouse: took over the buttons of " + nome + (dpi == 0 ? " (no DPI setting)" : ""));
+            Interlocked.Increment(ref ativos); Conectado = true;
+            info.Visto = DateTime.Now;
+            try { Escutar(m, botoes, dpi, nome, info, catraca, antiga, roda, passos); }
+            finally { if (Interlocked.Decrement(ref ativos) == 0) Conectado = false; }
+        }
+    }
+
+    static string Nome(Conexao m)
+    {
+        byte rec = m.Recurso(0x0005); if (rec == 0) return "";
+        var tamanho = m.Perguntar(rec, 0); if (tamanho == null) return "";
+        int total = tamanho[4]; var s = new StringBuilder();
+        while (s.Length < total)
+        {
+            var p = m.Perguntar(rec, 1, (byte)s.Length); if (p == null) break;
+            for (int i = 4; i < p.Length && s.Length < total; i++) s.Append((char)p[i]);
+        }
+        return s.ToString();
+    }
+
+    // 0x00C3 = gesture button, 0x00C4 = top button, 0x01A0 = MX Master 4 thumb panel
+    static readonly int[] PlayPause = { 0x00C3, 0x00C4, 0x01A0 };
+
+    static void Escutar(Conexao m, byte botoes, byte dpi, string nome, Info info, byte catraca, byte antiga, byte roda, int passos)
+    {
+        int sobra = 0, versao = Versao, gravada = -1; bool desviada = false;
+            var apertados = new List<int>(); DateTime renovar = DateTime.MinValue;
+            while (Ligado)
+            {
+                if (versao != Versao) { versao = Versao; renovar = DateTime.MinValue; } // changed in the window: apply now
+                if (DateTime.Now > renovar)
+                {
+                    // repeated from time to time: turning the mouse off erases these settings
+                    // one request at a time, waiting for the answer: the mouse drops some when they come in a burst
+                    var aj = De(nome);
+                    foreach (var cid in PlayPause)
+                        if (cid != 0x01A0 || info.Polegar) m.Perguntar(botoes, 3, (byte)(cid >> 8), (byte)cid, (byte)((cid == 0x00C3 ? aj.Gestos : cid == 0x00C4 ? aj.Topo : aj.Polegar) ? 0x03 : 0x02));
+                    int d = aj.Dpi;
+                    if (dpi != 0) m.Perguntar(dpi, 3, 0, (byte)(d >> 8), (byte)d);
+                    // mode 2 = ratchet on; "solta" is the spin speed that frees the wheel (255 = never)
+                    byte solta = (byte)(aj.Soltar ? aj.Limiar : 255);
+                    byte[] feito = catraca != 0 ? m.Perguntar(catraca, 2, 2, solta, (byte)aj.Forca)
+                        : antiga != 0 ? m.Perguntar(antiga, 1, 2, solta, solta) : null;
+                    if (solta != gravada) { gravada = solta; Log.Escrever("mouse: ratchet release=" + solta + (feito == null ? " NO answer" : " confirmed " + feito[5])); }
+                    // smooth scrolling: the wheel reports to the app in small steps (3 = diverted + high resolution)
+                    if (roda != 0 && (aj.Suave || desviada)) { m.Perguntar(roda, 2, (byte)(aj.Suave ? 3 : 0)); desviada = aj.Suave; }
+                    renovar = DateTime.Now.AddSeconds(8);
+                }
+                var r = m.Ler(1000);
+                if (r != null && r[0] == 0x11 && r[1] == m.Indice) info.Visto = DateTime.Now;
+                if (r != null && r[0] == 0x11 && r[1] == m.Indice && roda != 0 && r[2] == roda && r[3] == 0x00)
+                {
+                    sobra += (short)((r[5] << 8) | r[6]) * 120;
+                    int delta = sobra / passos; sobra -= delta * passos;
+                    if (delta != 0) Nativo.mouse_event(0x0800, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+                    continue;
+                }
+                if (r == null || r[0] != 0x11 || r[1] != m.Indice || r[2] != botoes || r[3] != 0x00) continue; // only button-press notifications
+                var agora = new List<int>();
+                for (int i = 4; i + 1 < 12; i += 2) { int cid = (r[i] << 8) | r[i + 1]; if (cid != 0) agora.Add(cid); }
+                foreach (var cid in agora)
+                    if (Array.IndexOf(PlayPause, cid) >= 0 && !apertados.Contains(cid))
+                    {
+                        Nativo.keybd_event(0xB3, 0, 1, UIntPtr.Zero); Nativo.keybd_event(0xB3, 0, 3, UIntPtr.Zero);
+                    }
+                apertados = agora;
+            }
+            // puts the wheel and the buttons back to normal
+            if (desviada) m.Enviar(roda, 2, 0);
+            foreach (var cid in PlayPause) m.Enviar(botoes, 3, (byte)(cid >> 8), (byte)cid, 0x02);
+    }
+}
+
+class Janela : Form
+{
+    public const string NOME = "SimpleMouseControl";
+    const string TEMA_WIN = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    const string RUN = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    readonly WebView2 web = new WebView2();
+    readonly NotifyIcon bandeja = new NotifyIcon();
+    readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    readonly string arquivo = Path.Combine(Log.Pasta, "config.json");
+    readonly string teste;
+    Dic config = new Dic();
+    bool pronto, animando; DateTime escondidoEm = DateTime.MinValue;
+    string escolhido; // mouse being adjusted (null = the one in use)
+    public bool AbrirAoIniciar;
+
+    public Janela(string teste)
+    {
+        this.teste = teste;
+        Text = NOME;
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
+        StartPosition = FormStartPosition.Manual; Location = new Point(-4000, -4000);
+        ClientSize = new Size(Escala(430), Escala(560));
+        BackColor = Color.FromArgb(44, 44, 44);
+        web.Dock = DockStyle.Fill; Controls.Add(web);
+        CarregarConfig();
+
+        var menu = new ContextMenuStrip();
+        var titulo = new ToolStripMenuItem(NOME) { Enabled = false };
+        var ligado = new ToolStripMenuItem(Idioma.T("Botões (play/pause) e volume", "Buttons (play/pause) and volume"));
+        ligado.Click += (s, e) => Mudar("", "ligado", "");
+        var iniciar = new ToolStripMenuItem(Idioma.T("Iniciar com o Windows", "Start with Windows"));
+        iniciar.Click += (s, e) => Mudar("", "inicia", "");
+        menu.Items.AddRange(new ToolStripItem[] { titulo, new ToolStripSeparator() });
+        menu.Items.Add(Idioma.T("Abrir", "Open"), null, (s, e) => Abrir());
+        menu.Items.AddRange(new ToolStripItem[] { ligado, iniciar });
+        menu.Items.Add(Idioma.T("Sair", "Exit"), null, (s, e) =>
+        {
+            MouseLogi.Ligado = false; Thread.Sleep(1500); // time to put the buttons back to normal
+            bandeja.Visible = false; Application.Exit();
+        });
+        menu.Opening += (s, e) =>
+        {
+            MouseLogi.Info info; string nome = MouseLogi.Atual(out info);
+            titulo.Text = nome == "" ? Idioma.T("Nenhum mouse MX conectado", "No MX mouse connected") : nome;
+            ligado.Checked = Global("ligado", true); iniciar.Checked = Inicia();
+        };
+        bandeja.ContextMenuStrip = menu; bandeja.Text = NOME;
+        bandeja.Icon = new Icon(Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.ico"), SystemInformation.SmallIconSize);
+        bandeja.Visible = teste == null;
+        bandeja.MouseUp += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left || (DateTime.Now - escondidoEm).TotalMilliseconds <= 350) return;
+            if (Visible) Esconder(); else Abrir();
+        };
+        Deactivate += (s, e) =>
+        {
+            var t = new Timer(); t.Interval = 150;
+            t.Tick += (a, b) =>
+            {
+                t.Stop(); t.Dispose();
+                IntPtr f = Nativo.GetForegroundWindow();
+                if (teste == null && f != Handle && Nativo.GetAncestor(f, 3) != Handle) Esconder();
+            };
+            t.Start();
+        };
+        Shown += async (s, e) =>
+        {
+            try
+            {
+                var amb = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Log.Pasta, "webview"));
+                await web.EnsureCoreWebView2Async(amb);
+                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+                web.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                web.CoreWebView2.WebMessageReceived += (a, m) => Receber(m.TryGetWebMessageAsString());
+                web.CoreWebView2.NavigationStarting += (a, n) => { if (n.Uri.StartsWith("http")) n.Cancel = true; };
+                using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("mouse.html"), Encoding.UTF8))
+                    web.NavigateToString(r.ReadToEnd().Replace("<html lang=\"en\">", Idioma.PT ? "<html lang=\"pt-BR\">" : "<html lang=\"en\">"));
+                if (teste == null)
+                {
+                    Hide();
+                    if (!config.ContainsKey("iniciou")) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
+                }
+                CarregarMouse();
+                MouseLogi.Iniciar(); RodaLateral.Iniciar();
+                var fecha = new Timer(); fecha.Interval = 5000;
+                fecha.Tick += (a, b) =>
+                {
+                    if (!MouseLogi.FecharOptions) return;
+                    foreach (var pr in Process.GetProcessesByName("logioptionsplus_agent"))
+                        try { pr.Kill(); } catch (Exception x) { Log.Escrever("options: " + x.Message); }
+                };
+                fecha.Start();
+            }
+            catch (Exception x) { Log.Escrever("startup: " + x); MessageBox.Show(x.Message, NOME); Application.Exit(); }
+        };
+    }
+
+    /* configuration */
+    void CarregarConfig()
+    {
+        Directory.CreateDirectory(Log.Pasta);
+        if (!File.Exists(arquivo)) return;
+        try { config = json.Deserialize<Dic>(File.ReadAllText(arquivo)) ?? new Dic(); }
+        catch (Exception e) { Log.Escrever("config: " + e.Message); File.Copy(arquivo, arquivo + ".broken", true); }
+    }
+    void Salvar() { File.WriteAllText(arquivo, json.Serialize(config)); }
+    static Dic D(object o) { return (Dic)o; }
+    bool Global(string c, bool padrao) { return config.ContainsKey(c) ? Convert.ToBoolean(config[c]) : padrao; }
+    static bool Inicia() { using (var k = Registry.CurrentUser.OpenSubKey(RUN)) return k.GetValue(NOME) != null; }
+    static void IniciarComWindows(bool sim)
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(RUN, true))
+            if (sim) k.SetValue(NOME, "\"" + Application.ExecutablePath + "\""); else k.DeleteValue(NOME, false);
+    }
+    static bool Escuro()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(TEMA_WIN)) return Convert.ToInt32(k.GetValue("AppsUseLightTheme", 1)) == 0;
+    }
+
+    /* per-mouse settings */
+    Dic MousesSalvos()
+    {
+        if (!config.ContainsKey("mouses")) config["mouses"] = new Dic();
+        return D(config["mouses"]);
+    }
+    static FieldInfo Campo(string k) { return typeof(MouseLogi.Ajustes).GetField(char.ToUpper(k[0]) + k.Substring(1)); }
+    MouseLogi.Ajustes LerAjustes(string nome)
+    {
+        var a = new MouseLogi.Ajustes { Dpi = nome.Contains("2S") ? 2400 : 3050 };
+        if (MousesSalvos().ContainsKey(nome))
+            foreach (var p in D(MousesSalvos()[nome]))
+            {
+                var campo = Campo(p.Key);
+                if (campo != null) campo.SetValue(a, Convert.ChangeType(p.Value, campo.FieldType));
+            }
+        return a;
+    }
+    void CarregarMouse()
+    {
+        MouseLogi.Ligado = Global("ligado", true); MouseLogi.FecharOptions = Global("options", false);
+        foreach (var nome in new[] { "MX Master 2S", "MX Master 3S", "MX Master 4" }) MouseLogi.Definir(nome, LerAjustes(nome));
+        foreach (var nome in new List<string>(MousesSalvos().Keys)) MouseLogi.Definir(nome, LerAjustes(nome));
+    }
+    void Mudar(string nome, string k, string v)
+    {
+        if (k == "ligado") config["ligado"] = !Global("ligado", true);
+        else if (k == "options") config["options"] = !Global("options", false);
+        else if (k == "inicia") IniciarComWindows(!Inicia());
+        else
+        {
+            var campo = Campo(k); if (campo == null) return;
+            object valor;
+            if (campo.FieldType == typeof(bool)) valor = !(bool)campo.GetValue(LerAjustes(nome));
+            else
+            {
+                int min = k == "dpi" ? 200 : k == "volume" ? 10 : 1, max = k == "dpi" ? 8000 : k == "limiar" ? 20 : 100;
+                valor = Math.Max(min, Math.Min(max, int.Parse(v)));
+            }
+            if (!MousesSalvos().ContainsKey(nome)) MousesSalvos()[nome] = new Dic();
+            D(MousesSalvos()[nome])[k] = valor;
+        }
+        Salvar(); CarregarMouse(); Enviar();
+    }
+
+    /* talking to the page */
+    void Enviar()
+    {
+        if (!pronto) return;
+        MouseLogi.Info info; string uso = MouseLogi.Atual(out info);
+        string nome = escolhido ?? (uso != "" ? uso : "MX Master 2S");
+        var a = MouseLogi.De(nome); var visto = MouseLogi.Visto(nome);
+        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dic { { "nome", nome }, { "emUso", uso }, { "escuro", Escuro() },
+            { "temForca", visto != null ? visto.Forca : nome.Contains("MX Master 4") }, { "temPolegar", visto != null ? visto.Polegar : nome.Contains("MX Master 4") },
+            { "dpi", a.Dpi }, { "volume", a.Volume }, { "forca", a.Forca }, { "limiar", a.Limiar },
+            { "gestos", a.Gestos }, { "topo", a.Topo }, { "polegar", a.Polegar }, { "suave", a.Suave }, { "soltar", a.Soltar }, { "inverter", a.Inverter },
+            { "inicia", Inicia() }, { "options", MouseLogi.FecharOptions }, { "ligado", Global("ligado", true) } }));
+    }
+    // in the background so the window doesn't freeze
+    void EnviarLista()
+    {
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                string s = new JavaScriptSerializer().Serialize(new Dic { { "lista", "bt" }, { "itens", Listas.Bluetooth() } });
+                BeginInvoke((Action)(() => web.CoreWebView2.PostWebMessageAsJson(s)));
+            }
+            catch (Exception e) { Log.Escrever("list: " + e); }
+        });
+    }
+    void Receber(string texto)
+    {
+        try
+        {
+            var m = json.Deserialize<Dic>(texto);
+            string a = (string)m["a"], v = m.ContainsKey("v") ? Convert.ToString(m["v"]) : "";
+            if (a == "pronto") { pronto = true; Enviar(); if (teste != null) Foto(); else if (AbrirAoIniciar) Abrir(); }
+            else if (a == "altura") { ClientSize = new Size(ClientSize.Width, Escala(int.Parse(v))); if (Visible && teste == null && !animando) Posicionar(); }
+            else if (a == "atualizar") Enviar();
+            else if (a == "lista") EnviarLista();
+            else if (a == "mouse") Mudar(Convert.ToString(m["m"]), (string)m["k"], v);
+            else if (a == "escolher") { escolhido = v; Enviar(); }
+            else if (a == "adicionar") { Process.Start("DevicePairingWizard.exe"); Esconder(); }
+            else if (a == "fechar") Esconder();
+        }
+        catch (Exception e) { Log.Escrever("message " + texto + ": " + e); }
+    }
+
+    // --teste <folder>: waits for the mouse to answer and takes a picture of the window
+    async void Foto()
+    {
+        EnviarLista();
+        await System.Threading.Tasks.Task.Delay(9000);
+        Enviar(); await System.Threading.Tasks.Task.Delay(1500);
+        using (var f = File.Create(Path.Combine(teste, "mouse.png")))
+            await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f);
+        Application.Exit();
+    }
+
+    /* opening and closing */
+    public void Abrir()
+    {
+        if (!pronto || Visible) return;
+        escolhido = null; Enviar();
+        Mostrar(); Nativo.PegarFoco(Handle); web.Focus();
+    }
+    public void AbrirPeloAtalho() { if (pronto) BeginInvoke((Action)Abrir); }
+    int Escala(int px) { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)(px * g.DpiX / 96f); }
+    void Posicionar()
+    {
+        var a = Screen.PrimaryScreen.WorkingArea;
+        Location = new Point(a.Right - Width - Escala(12), a.Bottom - Height - Escala(12));
+    }
+
+    // moves the window frame by frame, in step with the display, passing behind the taskbar
+    void Deslizar(int de, int ate, int ms, bool freando)
+    {
+        IntPtr barra = Nativo.FindWindow("Shell_TrayWnd", null);
+        var t = Stopwatch.StartNew(); double x = 0;
+        while (x < 1)
+        {
+            x = Math.Min(1, t.Elapsed.TotalMilliseconds / ms);
+            double r = freando ? 1 - Math.Pow(1 - x, 4) : x * x * x;
+            Nativo.SetWindowPos(Handle, barra, Left, de + (int)Math.Round((ate - de) * r), 0, 0, 0x0011); // without resizing or stealing focus
+            Nativo.DwmFlush();
+        }
+    }
+    int ForaDaTela { get { return Screen.PrimaryScreen.Bounds.Bottom; } }
+
+    void Mostrar()
+    {
+        if (animando) return; animando = true;
+        Posicionar(); int fim = Top; Top = ForaDaTela;
+        if (pronto) web.CoreWebView2.PostWebMessageAsJson("{\"abrir\":true}");
+        Show(); int redondo = 2; Nativo.DwmSetWindowAttribute(Handle, 33, ref redondo, 4); Activate(); web.Focus();
+        Deslizar(ForaDaTela, fim, 300, true);
+        TopMost = true; animando = false; Enviar();
+    }
+
+    void Esconder()
+    {
+        if (!Visible || animando) return; animando = true;
+        Deslizar(Top, ForaDaTela, 170, false);
+        Hide(); animando = false; escondidoEm = DateTime.Now;
+    }
+
+}
+
+static class Programa
+{
+    [STAThread]
+    static void Main(string[] args)
+    {
+        bool primeiro;
+        using (var trava = new Mutex(true, "SimpleMouseControl", out primeiro))
+        {
+            // opening it again (shortcut) shows the window of the instance already running
+            var abrir = new EventWaitHandle(false, EventResetMode.AutoReset, "SimpleMouseControlAbrir");
+            if (!primeiro) { abrir.Set(); return; }
+            Nativo.SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            string teste = args.Length > 1 && args[0] == "--teste" ? args[1] : null;
+            var j = new Janela(teste) { AbrirAoIniciar = Array.IndexOf(args, "--open") >= 0 };
+            j.Show();
+            if (teste == null)
+            {
+                var ouvir = new Thread(() => { while (true) { abrir.WaitOne(); j.AbrirPeloAtalho(); } });
+                ouvir.IsBackground = true; ouvir.Start();
+            }
+            Application.Run(new ApplicationContext());
+        }
+    }
+}
