@@ -21,7 +21,7 @@ It lives in the tray and opens with one click. No account, no telemetry.
 | Model | Status |
 |---|---|
 | MX Master 2S | Tested over Bluetooth |
-| MX Master 3S | Not tested yet |
+| MX Master 3S | Tested over Bluetooth |
 | MX Master 4 | Not tested yet |
 
 ## Install
