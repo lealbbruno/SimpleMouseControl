@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SimpleMouseControl</title>
+<meta name="description" content="Logitech MX Master settings for Windows 11, without Logi Options+.">
+<meta property="og:title" content="SimpleMouseControl">
+<meta property="og:description" content="Logitech MX Master settings for Windows 11, without Logi Options+.">
+<link rel="icon" href="images/logo.png">
+<style>
+:root{color-scheme:light;--bg:#f4f7fc;--txt:#101828;--soft:#4b5875;--line:#d3dcec;--link:#0a5fe0}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%}
+body{font:17px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+h1,h2{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-weight:600;text-wrap:balance;letter-spacing:-.02em}
+img{display:block;max-width:100%;height:auto}
+a{color:var(--link)}
+:focus-visible{outline:3px solid var(--link);outline-offset:3px}
+.wrap{max-width:1080px;margin:auto;padding-inline:24px}
+.get{display:inline-flex;align-items:center;gap:12px;background:#0a5fe0;color:#fff;text-decoration:none;font-weight:600;font-size:18px;padding:15px 26px;border-radius:10px;transition:background-color .15s}
+.get:hover{background:#084fbd}
+.get svg{width:20px;height:20px;flex:none}
+.note{color:var(--soft);font-size:15px}
+footer{border-top:1px solid var(--line);color:var(--soft);font-size:15px;padding-block:28px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.page{display:grid;grid-template-columns:1fr 400px;gap:72px;padding-block:64px 80px;align-items:start}
+.name{display:flex;align-items:center;gap:14px;font-weight:600}
+.name img{width:56px}
+h1{font-size:clamp(36px,4.6vw,54px);line-height:1.08;margin:28px 0 16px}
+.lead{color:var(--soft);font-size:19px;max-width:46ch}
+.for{margin-top:26px;font-weight:600}
+.models{list-style:none;padding:0;margin-top:10px;display:flex;flex-wrap:wrap;gap:10px}
+.models li{background:#fff;border:2px solid #0a5fe0;border-radius:10px;padding:8px 16px;font-weight:600;font-size:18px}
+.get{margin:28px 0 12px}
+.shot{border-radius:14px;box-shadow:0 24px 60px #0a2a6633}
+h2{font-size:26px;line-height:1.2;margin:56px 0 14px}
+table{width:100%;border-collapse:collapse;text-align:left}
+th,td{padding:12px 0;border-top:1px solid var(--line);vertical-align:top}
+th{font-weight:600;padding-right:24px;white-space:nowrap}
+td{color:var(--soft)}
+.plain{color:var(--soft);max-width:62ch}
+.plain+.plain{margin-top:12px}
+@media(max-width:900px){.page{grid-template-columns:1fr;gap:48px;padding-top:40px}.shot{margin:auto;width:min(400px,100%)}}
+@media(max-width:480px){th{white-space:normal}}
+</style>
+</head>
+<body>
+<div class="wrap page">
+<main>
+<div class="name"><img src="images/logo.png" width="56" height="56" alt="">SimpleMouseControl</div>
+<h1>Your MX Master, without Logi Options+</h1>
+<p class="lead">A small tray program for the settings you actually change. No account, no telemetry.</p>
+<p class="for">For Logitech mice:</p>
+<ul class="models"><li>MX Master 2S</li><li>MX Master 3S</li><li>MX Master 4</li></ul>
+<a class="get" href="https://github.com/lealbbruno/SimpleMouseControl/releases/latest/download/SimpleMouseControl-Setup.exe"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M3 18h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Download for Windows 11</a>
+<p class="note">No administrator rights needed.</p>
+<h2>What each part does</h2>
+<table>
+<tr><th scope="row">Thumb wheel</th><td>Volume, with adjustable speed and direction</td></tr>
+<tr><th scope="row">Gesture, top and thumb buttons</th><td>Play and pause</td></tr>
+<tr><th scope="row">Main wheel</th><td>Smooth scrolling, and a ratchet that frees itself on a fast spin</td></tr>
+<tr><th scope="row">Pointer</th><td>Adjustable speed</td></tr>
+</table>
+<p class="note" style="margin-top:14px">Each mouse keeps its own settings.</p>
+<h2>What has been tested</h2>
+<table>
+<tr><th scope="row">MX Master 2S</th><td>Tested over Bluetooth</td></tr>
+<tr><th scope="row">MX Master 3S</th><td>Not tested yet</td></tr>
+<tr><th scope="row">MX Master 4</th><td>Not tested yet</td></tr>
+</table>
+<h2>Before you install</h2>
+<p class="plain">The program is not digitally signed, so Windows may show “Windows protected your PC”. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+<p class="plain">Logi Options+ may compete for the mouse buttons. Uninstall it, or let this program close it for you.</p>
+</main>
+<img class="shot" src="images/window.png" width="645" height="1391" alt="Window listing the mice and their settings: volume, pointer speed, play and pause, smooth scrolling and ratchet">
+</div>
+<footer><div class="wrap"><a href="https://github.com/lealbbruno/SimpleMouseControl">Source code</a> · <a href="https://github.com/lealbbruno/SimpleMouseControl/issues">Report a problem</a><br>Independent project, not affiliated with Logitech or Microsoft.</div></footer>
+</body>
+</html>

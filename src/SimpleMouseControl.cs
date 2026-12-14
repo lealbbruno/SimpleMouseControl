@@ -60,6 +60,55 @@ static class Nativo
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint dado, UIntPtr extra);
 }
 
+/* asks GitHub once a day whether there is a newer release; it only shows a button, nothing is installed by itself */
+static class Atualizacao
+{
+    public const string PROJETO = "https://github.com/lealbbruno/SimpleMouseControl", PAGINA = PROJETO + "/releases/latest";
+    public static readonly Version Versao = Assembly.GetExecutingAssembly().GetName().Version;
+    public static volatile string Estado = ""; // procurando (checking), atual (up to date), nova (newer one available) or erro
+    static DateTime ultima = DateTime.MinValue;
+
+    public static void ProcurarAgora(Action mudou)
+    {
+        if (Estado == "procurando") return;
+        Estado = "procurando"; mudou();
+        System.Threading.Tasks.Task.Run(() => { Procurar(); mudou(); });
+    }
+    public static void Iniciar(Action achou)
+    {
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                if ((DateTime.UtcNow - ultima).TotalHours >= 24)
+                {
+                    string antes = Estado; Procurar();
+                    if (Estado == "nova") achou(); else Estado = antes; // only speaks up when there is something new
+                }
+                Thread.Sleep(3600000); // without internet, tries again in an hour
+            }
+        });
+        t.IsBackground = true; t.Start();
+    }
+    static void Procurar()
+    {
+        try { Estado = TemNova() ? "nova" : "atual"; ultima = DateTime.UtcNow; }
+        catch (Exception e) { Estado = "erro"; Log.Escrever("update: " + e.Message); }
+    }
+    static bool TemNova()
+    {
+        System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+        // the page redirects to the latest release; unlike the API, it has no hourly limit per address
+        var w = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(PAGINA);
+        w.Method = "HEAD"; w.AllowAutoRedirect = false; w.UserAgent = "SimpleMouseControl"; w.Timeout = 15000;
+        using (var r = w.GetResponse())
+        {
+            string destino = r.Headers["Location"] ?? ""; Version v;
+            return Version.TryParse(destino.Substring(destino.LastIndexOf('/') + 1).TrimStart('v') + ".0", out v) && v > Versao;
+        }
+    }
+}
+
 static class Log
 {
     public static string Pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimpleMouseControl");
@@ -550,6 +599,7 @@ class Janela : Form
                     Hide();
                     if (!config.ContainsKey("iniciou")) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
                 }
+                if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
                 CarregarMouse();
                 MouseLogi.Iniciar(); RodaLateral.Iniciar();
                 var fecha = new Timer(); fecha.Interval = 5000;
@@ -639,7 +689,7 @@ class Janela : Form
         MouseLogi.Info info; string uso = MouseLogi.Atual(out info);
         string nome = escolhido ?? (uso != "" ? uso : "MX Master 2S");
         var a = MouseLogi.De(nome); var visto = MouseLogi.Visto(nome);
-        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dic { { "nome", nome }, { "emUso", uso }, { "escuro", Escuro() },
+        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dic { { "nome", nome }, { "emUso", uso }, { "nova", Atualizacao.Estado }, { "versao", Atualizacao.Versao.ToString(3) }, { "escuro", Escuro() },
             { "temForca", visto != null ? visto.Forca : nome.Contains("MX Master 4") }, { "temPolegar", visto != null ? visto.Polegar : nome.Contains("MX Master 4") },
             { "dpi", a.Dpi }, { "volume", a.Volume }, { "forca", a.Forca }, { "limiar", a.Limiar },
             { "gestos", a.Gestos }, { "topo", a.Topo }, { "polegar", a.Polegar }, { "suave", a.Suave }, { "soltar", a.Soltar }, { "inverter", a.Inverter },
@@ -671,6 +721,9 @@ class Janela : Form
             else if (a == "mouse") Mudar(Convert.ToString(m["m"]), (string)m["k"], v);
             else if (a == "escolher") { escolhido = v; Enviar(); }
             else if (a == "adicionar") { Process.Start("DevicePairingWizard.exe"); Esconder(); }
+            else if (a == "procurar") Atualizacao.ProcurarAgora(() => BeginInvoke((Action)Enviar));
+            else if (a == "projeto") { Process.Start(Atualizacao.PROJETO); Esconder(); }
+            else if (a == "novaversao") { Process.Start(Atualizacao.PAGINA); Esconder(); }
             else if (a == "fechar") Esconder();
         }
         catch (Exception e) { Log.Escrever("message " + texto + ": " + e); }

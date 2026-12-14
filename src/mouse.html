@@ -44,6 +44,10 @@ input[type=range]{flex:1;accent-color:var(--ac);min-width:0}
 .escolha>span{flex:1}
 .escolha em{font-style:normal;font-size:11px;color:var(--ac)}
 #painel.mouse>.titulo{margin-top:6px}
+#painel>div.creditos{flex-direction:row;display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:24px;font-size:12px;color:var(--fraco)}
+.elo{background:none;border:0;color:inherit;text-decoration:underline;text-underline-offset:2px}
+.elo:hover{color:var(--txt)}
+.nova{background:var(--ac);color:var(--act);border:0;border-radius:var(--r);padding:3px 10px;font-size:12px}
 .ic{background:none;border:0;padding:2px 6px}
 .ic:active{transform:scale(.94)}
 </style>
@@ -85,7 +89,8 @@ function desenha(){
   ${linha('E962',T('Controlar o mouse','Control the mouse'),chave('ligado'))}
   ${linha('E71D',T('Iniciar com o Windows','Start with Windows'),chave('inicia'))}
   ${linha('E711',T('Fechar o Options+ sempre que ele abrir','Close Options+ whenever it opens'),chave('options'))}
-  <button class="adicionar" data-a="adicionar">${ic('E710')} ${T('Adicionar dispositivo','Add device')}</button>`);
+  <button class="adicionar" data-a="adicionar">${ic('E710')} ${T('Adicionar dispositivo','Add device')}</button>
+  <div class="creditos">`+`<span>SimpleMouseControl ${E.versao} · ${T('por','by')} <button class="elo" data-a="projeto" title="${T('Abrir o projeto no GitHub','Open the project on GitHub')}">lealbbruno</button></span>`+(E.nova==='nova'?`<button class="nova" data-a="novaversao" title="${T('Abrir a página de download','Open the download page')}">${T('Atualizar','Update')}</button>`:E.nova==='procurando'?`<span>${T('Procurando...','Checking...')}</span>`:`<button class="elo" data-a="procurar">${E.nova==='atual'?T('Já é a versão mais nova','This is the latest version'):E.nova==='erro'?T('Não deu para verificar. Tentar de novo',"Couldn't check. Try again"):T('Procurar atualização','Check for updates')}</button>`)+'</div>');
  requestAnimationFrame(()=>enviar({a:'altura',v:Math.ceil(p.getBoundingClientRect().bottom+16)}));
 }
 // while the window is open, checks which mice are connected
