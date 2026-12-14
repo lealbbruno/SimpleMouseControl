@@ -1,6 +1,6 @@
 ﻿; Creates app-Setup.exe in the dist folder. Build the program first with build.ps1.
 #define App "SimpleMouseControl"
-#define Version "1.0.2"
+#define Version "1.0.3"
 ; ISCC /DPreview creates a version that only shows the screens: it installs, closes and changes nothing
 
 [Setup]

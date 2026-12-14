@@ -22,8 +22,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -403,7 +403,7 @@ static class MouseLogi
         // a notification from this mouse (software id 0) that isn't the answer: kept for the main loop, so no click is lost
         void Guardar(byte[] r)
         {
-            if (r != null && r[0] == 0x11 && r[1] == Indice && (r[3] & 0x0F) == 0 && guardadas.Count < 64) guardadas.Enqueue((byte[])r.Clone());
+            if (r != null && r[0] == 0x11 && r[1] == Indice && (r[3] & 0x0F) == 0 && guardadas.Count < 1024) guardadas.Enqueue((byte[])r.Clone());
         }
         public void Dispose() { fs.Dispose(); }
     }
