@@ -42,6 +42,8 @@ input[type=range]{flex:1;accent-color:var(--ac);min-width:0}
 #painel.mouse>button.escolha{display:flex;align-items:center;gap:10px;text-align:left;background:none;border:1px solid var(--borda);border-radius:var(--r);padding:7px 12px}
 #painel.mouse>button.escolha.sel{background:var(--card);border-color:var(--ac)}
 .escolha>span{flex:1}
+.escolha>.via{flex:none}
+.via .fi{font-size:15px;color:var(--ac)}
 .escolha em{font-style:normal;font-size:11px;color:var(--ac)}
 #painel.mouse>.titulo{margin-top:6px}
 #painel>div.creditos{flex-direction:row;display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:24px;font-size:12px;color:var(--fraco)}
@@ -73,13 +75,13 @@ function desenha(){
  const botao=(k,n)=>`<button class="marca ${m[k]?'on':''}" data-a="mouse" data-v="${k}">${n}</button>`;
  // mouse list: the selected one is what the settings below change
  const lista=(mouses||[]).slice();if(!lista.some(i=>i.nome===m.nome))lista.unshift({nome:m.nome,ligado:m.emUso===m.nome});
- const meus=lista.map(i=>`<button class="ajuste escolha ${i.nome===m.nome?'sel':''}" data-a="escolher" data-v="${esc(i.nome)}">${ic('E962')}<span>${esc(i.nome)}<small>${i.ligado?T('Conectado','Connected'):T('Desconectado','Disconnected')}${i.bateria!==undefined?` · ${T('bateria','battery')} ${i.bateria}%`:''}</small></span>${i.nome===m.nome?`<em>${T('ajustando','adjusting')}</em>`:''}<i class="bola ${i.ligado?'viva':''}"></i></button>`).join('');
+ const meus=lista.map(i=>`<button class="ajuste escolha ${i.nome===m.nome?'sel':''}" data-a="escolher" data-v="${esc(i.nome)}">${ic('E962')}<span>${esc(i.nome)}<small>${!i.ligado?T('Desconectado','Disconnected'):i.via==='receptor'?T('Conectado pelo receptor','Connected through the receiver'):i.via==='bt'?T('Conectado por Bluetooth','Connected over Bluetooth'):T('Conectado','Connected')}${i.bateria!==undefined?` · ${T('bateria','battery')} ${i.bateria}%`:''}</small></span>${i.ligado&&i.nome===m.emUso?`<em>${T('em uso','in use')}</em>`:''}${i.ligado&&i.via?`<span class="via" title="${i.via==='bt'?'Bluetooth':T('Receptor USB','USB receiver')}">${ic(i.via==='bt'?'E702':'E88E')}</span>`:''}<i class="bola ${i.ligado?'viva':''}"></i></button>`).join('');
  pintar(`<div class="cab"><b>Mouse<small>${T('Toque num mouse para ajustar só ele','Click a mouse to adjust only that one')}</small></b><button class="ic" data-a="fechar" title="${T('Fechar','Close')}">${ic('E711')}</button></div>
   ${meus}
   <div class="titulo">${T('Ajustes só do','Settings for')} ${esc(m.nome)}${T('',' only')}</div>
   ${linha('E767',T('Volume por volta','Volume per turn'),barra('volume',10,100,5,m.volume,'%'))}
   ${linha('E962',T('Força de rolagem','Scroll force'),barra('forca',1,100,1,m.forca,'%'),m.temForca?'':T('Este mouse não tem força ajustável','This mouse has no adjustable force'))}
-  ${linha('E8B0',T('Velocidade do ponteiro','Pointer speed'),barra('dpi',400,m.nome.includes('2S')?4000:8000,50,m.dpi,''))}
+  ${linha('E8B0',T('Velocidade do ponteiro','Pointer speed'),barra('dpi',400,/3S|Master 4/.test(m.nome)?8000:4000,50,m.dpi,''))}
   ${linha('E768',T('Play e pause','Play and pause'),`<span class="marcas">${m.temPolegar?botao('gestos',T('Gestos','Gesture'))+botao('topo',T('Topo','Top'))+botao('polegar',T('Polegar','Thumb')):botao('gestos',T('Polegar','Thumb'))+botao('topo',T('Topo','Top'))}</span>`)}
   ${linha('EC4A',T('Rolagem suave','Smooth scrolling'),chave('suave'))}
   ${linha('E72C',T('Soltar a catraca ao girar rápido','Free the wheel on a fast spin'),chave('soltar'))}

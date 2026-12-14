@@ -1,6 +1,6 @@
 ﻿; Creates app-Setup.exe in the dist folder. Build the program first with build.ps1.
 #define App "SimpleMouseControl"
-#define Version "1.0.0"
+#define Version "1.0.1"
 ; ISCC /DPreview creates a version that only shows the screens: it installs, closes and changes nothing
 
 [Setup]
@@ -178,6 +178,9 @@ begin
     CloseApp;
     // the program adds itself to the Windows startup; settings in %LOCALAPPDATA%\{#App} are kept
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#App}');
+    // tells the program, if installed again, to add itself to the startup once more
+    if DirExists(ExpandConstant('{localappdata}\{#App}')) then
+      SaveStringToFile(ExpandConstant('{localappdata}\{#App}\uninstalled'), '', False);
   end;
 end;
 #endif

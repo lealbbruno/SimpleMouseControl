@@ -22,8 +22,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -301,9 +301,22 @@ static class MouseLogi
     public static void Definir(string nome, Ajustes a) { lock (ajustes) ajustes[nome] = a; Versao++; }
     public static Ajustes EmUso() { Info i; return De(Atual(out i)); }
 
-    public class Info { public DateTime Visto; public bool Forca, Polegar; }
+    public class Info { public DateTime Visto; public bool Forca, Polegar, Receptor; public int Bateria = -1; }
     static readonly Dictionary<string, Info> vistos = new Dictionary<string, Info>();
     public static Info Visto(string nome) { lock (vistos) { Info i; return vistos.TryGetValue(nome, out i) ? i : null; } }
+    // the same mouse can come and go between Bluetooth and the receiver: the connection that answered last counts
+    static void Respondeu(string nome, Info info)
+    {
+        if ((DateTime.Now - info.Visto).TotalSeconds > 1) lock (vistos) vistos[nome] = info;
+        info.Visto = DateTime.Now;
+    }
+    // name -> connection of the mice that are answering now
+    public static Dictionary<string, Info> Ativos()
+    {
+        var r = new Dictionary<string, Info>();
+        lock (vistos) foreach (var p in vistos) if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20) r[p.Key] = p.Value;
+        return r;
+    }
     // the mouse that answered most recently is the one in use
     public static string Atual(out Info info)
     {
@@ -396,17 +409,19 @@ static class MouseLogi
                 {
                     if (Ligado)
                         foreach (var c in Caminhos())
-                        {
-                            string caminho = c;
-                            lock (atendidos) { if (!atendidos.Add(caminho)) continue; }
-                            var a = new Thread(() =>
+                            // a USB receiver can have up to 6 mice, each one followed on its own; 0xFF = the device itself
+                            foreach (byte n in c.ToLower().Contains("00001812") ? new byte[] { 0xFF } : new byte[] { 0xFF, 1, 2, 3, 4, 5, 6 })
                             {
-                                try { Atender(caminho); }
-                                catch (Exception e) { Log.Escrever("mouse: " + e.Message); }
-                                lock (atendidos) atendidos.Remove(caminho);
-                            });
-                            a.IsBackground = true; a.Start();
-                        }
+                                string caminho = c, chave = c + "|" + n; byte indice = n;
+                                lock (atendidos) { if (!atendidos.Add(chave)) continue; }
+                                var a = new Thread(() =>
+                                {
+                                    try { Atender(caminho, indice); }
+                                    catch (Exception e) { Log.Escrever("mouse: " + e.Message); }
+                                    lock (atendidos) atendidos.Remove(chave);
+                                });
+                                a.IsBackground = true; a.Start();
+                            }
                 }
                 catch (Exception e) { Log.Escrever("mouse: " + e.Message); }
                 Thread.Sleep(4000);
@@ -415,20 +430,19 @@ static class MouseLogi
         t.IsBackground = true; t.Start();
     }
 
-    static void Atender(string caminho)
+    static void Atender(string caminho, byte indice)
     {
         using (var m = Conexao.Abrir(caminho))
         {
             if (m == null) return;
-            // directly over Bluetooth or, if it doesn't answer, through the USB receiver
+            m.Indice = indice;
             byte botoes = m.Recurso(0x1B04);
-            for (byte n = 1; botoes == 0 && !caminho.ToLower().Contains("00001812") && n <= 6; n++) { m.Indice = n; botoes = m.Recurso(0x1B04); }
             if (botoes == 0) return;
             byte dpi = m.Recurso(0x2201);
             string nome = Nome(m);
             if (!nome.Contains("MX Master")) return; // keyboards and other devices are left as they are
             nome = nome.Replace("Wireless Mouse ", "");
-            var info = new Info { Visto = DateTime.Now };
+            var info = new Info { Visto = DateTime.Now, Receptor = indice != 0xFF };
             // ratchet: newer models use 0x2111 (some with adjustable force), the 2S uses 0x2110
             byte catraca = m.Recurso(0x2111), antiga = catraca == 0 ? m.Recurso(0x2110) : (byte)0;
             if (catraca != 0) { var c = m.Perguntar(catraca, 0); info.Forca = c != null && (c[4] & 1) != 0; }
@@ -442,7 +456,7 @@ static class MouseLogi
             }
             Log.Escrever("mouse: features ratchet=" + catraca + " old=" + antiga + " wheel=" + roda);
             lock (vistos) vistos[nome] = info;
-            Log.Escrever("mouse: took over the buttons of " + nome + (dpi == 0 ? " (no DPI setting)" : ""));
+            Log.Escrever("mouse: took over the buttons of " + nome + (info.Receptor ? " (receiver, slot " + indice + ")" : "") + (dpi == 0 ? " (no DPI setting)" : ""));
             Interlocked.Increment(ref ativos); Conectado = true;
             info.Visto = DateTime.Now;
             try { Escutar(m, botoes, dpi, nome, info, catraca, antiga, roda, passos); }
@@ -469,6 +483,7 @@ static class MouseLogi
     static void Escutar(Conexao m, byte botoes, byte dpi, string nome, Info info, byte catraca, byte antiga, byte roda, int passos)
     {
         int sobra = 0, versao = Versao, gravada = -1; bool desviada = false;
+        byte pilha = m.Recurso(0x1004), pilhaAntiga = pilha == 0 ? m.Recurso(0x1000) : (byte)0; DateTime lerPilha = DateTime.MinValue;
             var apertados = new List<int>(); DateTime renovar = DateTime.MinValue;
             while (Ligado)
             {
@@ -478,6 +493,15 @@ static class MouseLogi
                     // repeated from time to time: turning the mouse off erases these settings
                     // one request at a time, waiting for the answer: the mouse drops some when they come in a burst
                     var aj = De(nome);
+                    // the receiver stays connected when the mouse is turned off: tries again soon, to take over as soon as it's back
+                    if (info.Receptor && m.Perguntar(0, 1, 0, 0, 0x5A) == null) { renovar = DateTime.Now.AddSeconds(1); continue; }
+                    Respondeu(nome, info);
+                    if (DateTime.Now > lerPilha)
+                    {
+                        var b = pilha != 0 ? m.Perguntar(pilha, 1) : pilhaAntiga != 0 ? m.Perguntar(pilhaAntiga, 0) : null;
+                        if (b != null && b[4] > 0 && b[4] <= 100) info.Bateria = b[4];
+                        lerPilha = DateTime.Now.AddMinutes(2);
+                    }
                     foreach (var cid in PlayPause)
                         if (cid != 0x01A0 || info.Polegar) m.Perguntar(botoes, 3, (byte)(cid >> 8), (byte)cid, (byte)((cid == 0x00C3 ? aj.Gestos : cid == 0x00C4 ? aj.Topo : aj.Polegar) ? 0x03 : 0x02));
                     int d = aj.Dpi;
@@ -492,7 +516,7 @@ static class MouseLogi
                     renovar = DateTime.Now.AddSeconds(8);
                 }
                 var r = m.Ler(1000);
-                if (r != null && r[0] == 0x11 && r[1] == m.Indice) info.Visto = DateTime.Now;
+                if (r != null && r[0] == 0x11 && r[1] == m.Indice) Respondeu(nome, info);
                 if (r != null && r[0] == 0x11 && r[1] == m.Indice && roda != 0 && r[2] == roda && r[3] == 0x00)
                 {
                     sobra += (short)((r[5] << 8) | r[6]) * 120;
@@ -597,7 +621,9 @@ class Janela : Form
                 if (teste == null)
                 {
                     Hide();
-                    if (!config.ContainsKey("iniciou")) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
+                    string desinstalado = Path.Combine(Log.Pasta, "uninstalled");
+                    if (!config.ContainsKey("iniciou") || File.Exists(desinstalado)) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
+                    try { File.Delete(desinstalado); } catch { }
                 }
                 if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
                 CarregarMouse();
@@ -702,7 +728,17 @@ class Janela : Form
         {
             try
             {
-                string s = new JavaScriptSerializer().Serialize(new Dic { { "lista", "bt" }, { "itens", Listas.Bluetooth() } });
+                var itens = Listas.Bluetooth();
+                foreach (var i in itens) if ((bool)i["ligado"]) i["via"] = "bt";
+                // Windows only knows the Bluetooth ones; those on the receiver come from the mouse itself
+                foreach (var p in MouseLogi.Ativos())
+                {
+                    var i = itens.Find(x => (string)x["nome"] == p.Key);
+                    if (i == null) itens.Add(i = new Dic { { "nome", p.Key } });
+                    i["ligado"] = true; i["via"] = p.Value.Receptor ? "receptor" : "bt";
+                    if (p.Value.Bateria >= 0) i["bateria"] = p.Value.Bateria;
+                }
+                string s = new JavaScriptSerializer().Serialize(new Dic { { "lista", "bt" }, { "itens", itens } });
                 BeginInvoke((Action)(() => web.CoreWebView2.PostWebMessageAsJson(s)));
             }
             catch (Exception e) { Log.Escrever("list: " + e); }

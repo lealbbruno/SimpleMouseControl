@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/images/logo.png" width="110" alt=""></p>
 <h1 align="center">SimpleMouseControl</h1>
-<p align="center">Logitech MX Master settings for Windows 11, without Logi Options+.<br><b>For the MX Master 2S, MX Master 3S and MX Master 4</b></p>
+<p align="center">Logitech MX Master settings for Windows 11, without Logi Options+.<br><b>For the whole MX Master family</b></p>
 
 <p align="center"><a href="https://github.com/lealbbruno/SimpleMouseControl/releases/latest/download/SimpleMouseControl-Setup.exe"><img src="docs/images/download.svg" width="300" alt="Download for Windows 11"></a></p>
 
@@ -21,8 +21,9 @@ It lives in the tray and opens with one click. No account, no telemetry.
 | Model | Status |
 |---|---|
 | MX Master 2S | Tested over Bluetooth |
-| MX Master 3S | Tested over Bluetooth |
-| MX Master 4 | Not tested yet |
+| MX Master 3S | Tested over Bluetooth and the Logi Bolt receiver |
+| MX Master 4 | Tested over Bluetooth and the Logi Bolt receiver |
+| MX Master (2015), MX Master 3, and the "for Mac" and "for Business" versions | Works, same controls as the models above |
 
 ## Install
 
@@ -59,6 +60,10 @@ The program is created in `app`. To create the installer, open `installer.iss` i
 | `docs/` | Download page |
 
 Comments are in English; most names in the code are in Portuguese.
+
+## License
+
+[MIT](LICENSE): free to use, change and share, as long as the copyright notice stays.
 
 ---
 
