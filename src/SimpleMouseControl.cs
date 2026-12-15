@@ -22,8 +22,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -60,13 +60,25 @@ static class Nativo
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint dado, UIntPtr extra);
 }
 
-/* asks GitHub once a day whether there is a newer release; it only shows a button, nothing is installed by itself */
+/* asks GitHub every hour whether there is a newer release; it installs it by itself (setting on, window closed) or with the Update button */
 static class Atualizacao
 {
     public const string PROJETO = "https://github.com/lealbbruno/SimpleMouseControl", PAGINA = PROJETO + "/releases/latest";
     public static readonly Version Versao = Assembly.GetExecutingAssembly().GetName().Version;
-    public static volatile string Estado = ""; // procurando (checking), atual (up to date), nova (newer one available) or erro
-    static DateTime ultima = DateTime.MinValue;
+    public static volatile string Estado = ""; // procurando (checking), atual (up to date), nova (newer one available), erro, baixando (updating) or falhou (update failed)
+    public static volatile string Nova = ""; // the newer version, like "1.0.5"
+    static DateTime ultima = DateTime.MinValue; static int quieto;
+
+    // opening the window also looks, at most once an hour
+    public static void AoAbrir(Action achou)
+    {
+        if ((DateTime.UtcNow - ultima).TotalHours < 1 || Estado == "procurando" || Estado == "baixando" || Interlocked.Exchange(ref quieto, 1) == 1) return;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { string antes = Estado; Procurar(); if (Estado == "nova") achou(); else if (Estado == "erro") Estado = antes; }
+            finally { quieto = 0; }
+        });
+    }
 
     public static void ProcurarAgora(Action mudou)
     {
@@ -80,15 +92,50 @@ static class Atualizacao
         {
             while (true)
             {
-                if ((DateTime.UtcNow - ultima).TotalHours >= 24)
+                if ((DateTime.UtcNow - ultima).TotalHours >= 1 && Estado != "baixando")
                 {
                     string antes = Estado; Procurar();
                     if (Estado == "nova") achou(); else Estado = antes; // only speaks up when there is something new
                 }
-                Thread.Sleep(3600000); // without internet, tries again in an hour
+                // "Update automatically": a new version is installed as soon as the window is closed; the program comes back in the tray
+                try { if (Estado == "nova" && Sozinho != null && Sozinho()) { Log.Escrever("update: installing by itself"); Instalar(achou, false); } }
+                catch (Exception e) { Log.Escrever("update: " + e.Message); }
+                Thread.Sleep(600000); // every 10 minutes; without internet, the daily check simply tries again later
             }
         });
         t.IsBackground = true; t.Start();
+    }
+    /* the Update button: downloads the installer of the latest release and runs it without windows; the installer closes
+       this program, replaces the files (shortcuts and icons included) and opens it again. Any failure falls back to the page */
+    public static Func<bool> Sozinho; // may it update by itself right now (setting on, window closed)
+    public static void Instalar(Action mudou, bool abrir = true)
+    {
+        if (Estado == "baixando") return;
+        Estado = "baixando"; mudou();
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                string setup = Path.Combine(Path.GetTempPath(), "SimpleMouseControl-Setup-" + (Nova == "" ? "novo" : Nova) + ".exe");
+                using (var w = new System.Net.WebClient()) { w.Headers.Add("User-Agent", "SimpleMouseControl"); w.DownloadFile(PROJETO + "/releases/latest/download/SimpleMouseControl-Setup.exe", setup); }
+                // only a real installer of a newer version runs
+                var info = FileVersionInfo.GetVersionInfo(setup); Version v;
+                bool teste = Array.IndexOf(Environment.GetCommandLineArgs(), "--teste-atualizar") > 0; // checks the download, installs nothing
+                bool certo = new FileInfo(setup).Length > 500000 && Version.TryParse((info.FileVersion ?? "").Trim(), out v) && (new Version(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0)) > Versao || teste);
+                if (!certo) throw new Exception("the download is not a newer installer (" + info.FileVersion + ")");
+                if (!abrir && (Sozinho == null || !Sozinho())) { Estado = "nova"; File.Delete(setup); Log.Escrever("update: panel opened or setting turned off, installing later"); mudou(); return; } // the window opened during the download
+                if (teste) { Log.Escrever("TESTE update: downloaded " + info.FileVersion + ", " + new FileInfo(setup).Length + " bytes, would run it now"); File.Delete(setup); return; }
+                Log.Escrever("update: installing " + info.FileVersion);
+                using (var instalador = Process.Start(new ProcessStartInfo(setup, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /abrir=" + (abrir ? "--open" : "--bandeja")) { UseShellExecute = false }))
+                {
+                    // a working installer closes this program; still here after it ends (or after 5 minutes) means it failed
+                    bool acabou = instalador.WaitForExit(300000);
+                    throw new Exception(acabou ? "the installer ended without updating (code " + instalador.ExitCode + ")" : "the installer took too long");
+                }
+            }
+            catch (Exception e) { Estado = "falhou"; Log.Escrever("update: " + e.Message); mudou(); }
+        });
     }
     static void Procurar()
     {
@@ -103,8 +150,10 @@ static class Atualizacao
         w.Method = "HEAD"; w.AllowAutoRedirect = false; w.UserAgent = "SimpleMouseControl"; w.Timeout = 15000;
         using (var r = w.GetResponse())
         {
-            string destino = r.Headers["Location"] ?? ""; Version v;
-            return Version.TryParse(destino.Substring(destino.LastIndexOf('/') + 1).TrimStart('v') + ".0", out v) && v > Versao;
+            string destino = r.Headers["Location"] ?? "", tag = destino.Substring(destino.LastIndexOf('/') + 1).TrimStart('v'); Version v;
+            bool tem = Version.TryParse(tag + ".0", out v) && v > Versao;
+            Nova = tem ? tag : "";
+            return tem;
         }
     }
 }
@@ -239,7 +288,7 @@ static class RodaLateral
     {
         if (codigo >= 0)
         {
-            if (msg.ToInt32() == 0x20E && MouseLogi.Ligado && MouseLogi.Conectado)
+            if (msg.ToInt32() == 0x20E && MouseLogi.Ligado && MouseLogi.Conectado && MouseLogi.Respondendo())
             {
                 var w = (Mouse)Marshal.PtrToStructure(dados, typeof(Mouse));
                 int delta = (short)(w.dado >> 16);
@@ -309,6 +358,12 @@ static class MouseLogi
     {
         if ((DateTime.Now - info.Visto).TotalSeconds > 1) lock (vistos) vistos[nome] = info;
         info.Visto = DateTime.Now;
+    }
+    // false when the receiver is still plugged in but the mouse is off: the wheel of another mouse is left alone
+    public static bool Respondendo()
+    {
+        lock (vistos) foreach (var p in vistos) if ((DateTime.Now - p.Value.Visto).TotalSeconds < 20) return true;
+        return false;
     }
     // name -> connection of the mice that are answering now
     public static Dictionary<string, Info> Ativos()
@@ -642,7 +697,9 @@ class Janela : Form
                     string desinstalado = Path.Combine(Log.Pasta, "uninstalled");
                     if (!config.ContainsKey("iniciou") || File.Exists(desinstalado)) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
                     try { File.Delete(desinstalado); } catch { }
+                    if (Inicia()) IniciarComWindows(true); // the copy running now is the one Windows starts (after an update to another folder)
                 }
+                Atualizacao.Sozinho = () => (bool)Invoke((Func<bool>)(() => Global("auto", true) && !Visible)); // "Update automatically", window closed
                 if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
                 CarregarMouse();
                 MouseLogi.Iniciar(); RodaLateral.Iniciar();
@@ -673,12 +730,12 @@ class Janela : Form
     static bool Inicia() { using (var k = Registry.CurrentUser.OpenSubKey(RUN)) return k.GetValue(NOME) != null; }
     static void IniciarComWindows(bool sim)
     {
-        using (var k = Registry.CurrentUser.OpenSubKey(RUN, true))
+        using (var k = Registry.CurrentUser.CreateSubKey(RUN)) // a new Windows profile may not have the key yet
             if (sim) k.SetValue(NOME, "\"" + Application.ExecutablePath + "\""); else k.DeleteValue(NOME, false);
     }
     static bool Escuro()
     {
-        using (var k = Registry.CurrentUser.OpenSubKey(TEMA_WIN)) return Convert.ToInt32(k.GetValue("AppsUseLightTheme", 1)) == 0;
+        using (var k = Registry.CurrentUser.OpenSubKey(TEMA_WIN)) return k != null && Convert.ToInt32(k.GetValue("AppsUseLightTheme", 1)) == 0; // a new profile may not have the key yet: light
     }
 
     /* per-mouse settings */
@@ -710,6 +767,7 @@ class Janela : Form
         if (k == "ligado") config["ligado"] = !Global("ligado", true);
         else if (k == "options") config["options"] = !Global("options", false);
         else if (k == "inicia") IniciarComWindows(!Inicia());
+        else if (k == "auto") config["auto"] = !Global("auto", true);
         else
         {
             var campo = Campo(k); if (campo == null) return;
@@ -731,9 +789,11 @@ class Janela : Form
     {
         if (!pronto) return;
         MouseLogi.Info info; string uso = MouseLogi.Atual(out info);
-        string nome = escolhido ?? (uso != "" ? uso : "MX Master 2S");
-        var a = MouseLogi.De(nome); var visto = MouseLogi.Visto(nome);
-        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dic { { "nome", nome }, { "emUso", uso }, { "nova", Atualizacao.Estado }, { "versao", Atualizacao.Versao.ToString(3) }, { "escuro", Escuro() },
+        // with no mouse answering, shows the last one used (or the first saved); none at all: an empty list
+        if (uso != "" && Convert.ToString(config.ContainsKey("ultimo") ? config["ultimo"] : "") != uso) { config["ultimo"] = uso; Salvar(); }
+        string nome = escolhido ?? (uso != "" ? uso : config.ContainsKey("ultimo") ? Convert.ToString(config["ultimo"]) : MousesSalvos().Keys.Count > 0 ? new List<string>(MousesSalvos().Keys)[0] : "");
+        var a = MouseLogi.De(nome == "" ? "MX Master" : nome); var visto = MouseLogi.Visto(nome);
+        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dic { { "nome", nome }, { "emUso", uso }, { "nova", Atualizacao.Estado }, { "novaVersao", Atualizacao.Nova }, { "auto", Global("auto", true) }, { "versao", Atualizacao.Versao.ToString(3) }, { "escuro", Escuro() },
             { "temForca", visto != null ? visto.Forca : nome.Contains("MX Master 4") }, { "temPolegar", visto != null ? visto.Polegar : nome.Contains("MX Master 4") },
             { "dpi", a.Dpi }, { "volume", a.Volume }, { "forca", a.Forca }, { "limiar", a.Limiar },
             { "gestos", a.Gestos }, { "topo", a.Topo }, { "polegar", a.Polegar }, { "suave", a.Suave }, { "soltar", a.Soltar }, { "inverter", a.Inverter },
@@ -777,7 +837,8 @@ class Janela : Form
             else if (a == "adicionar") { Process.Start("DevicePairingWizard.exe"); Esconder(); }
             else if (a == "procurar") Atualizacao.ProcurarAgora(() => BeginInvoke((Action)Enviar));
             else if (a == "projeto") { Process.Start(Atualizacao.PROJETO); Esconder(); }
-            else if (a == "novaversao") { Process.Start(Atualizacao.PAGINA); Esconder(); }
+            else if (a == "novaversao") Atualizacao.Instalar(() => BeginInvoke((Action)Enviar));
+            else if (a == "novapagina") { Process.Start(Atualizacao.PAGINA); Esconder(); }
             else if (a == "fechar") Esconder();
         }
         catch (Exception e) { Log.Escrever("message " + texto + ": " + e); }
@@ -826,6 +887,7 @@ class Janela : Form
 
     void Mostrar()
     {
+        if (teste == null) Atualizacao.AoAbrir(() => BeginInvoke((Action)Enviar));
         if (animando) return; animando = true;
         Posicionar(); int fim = Top; Top = ForaDaTela;
         if (pronto) web.CoreWebView2.PostWebMessageAsJson("{\"abrir\":true}");

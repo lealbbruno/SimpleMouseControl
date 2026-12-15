@@ -1,6 +1,6 @@
 ﻿; Creates app-Setup.exe in the dist folder. Build the program first with build.ps1.
 #define App "SimpleMouseControl"
-#define Version "1.0.3"
+#define Version "1.0.4"
 ; ISCC /DPreview creates a version that only shows the screens: it installs, closes and changes nothing
 
 [Setup]
@@ -80,6 +80,9 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\{#App}.exe"; Parameters: "--open"
 Filename: "{cmd}"; Parameters: "/c exit"; Description: "{cm:LaunchProgram,{#App}}"; Flags: nowait postinstall skipifsilent runhidden
 #else
 Filename: "{app}\{#App}.exe"; Parameters: "--open"; Description: "{cm:LaunchProgram,{#App}}"; Flags: nowait postinstall skipifsilent
+; an update runs silently and opens the program again: with the window showing after the Update button (/abrir=--open),
+; only in the tray after an automatic update (/abrir=--bandeja)
+Filename: "{app}\{#App}.exe"; Parameters: "{param:abrir|--open}"; Flags: nowait; Check: WizardSilent
 #endif
 
 [Code]

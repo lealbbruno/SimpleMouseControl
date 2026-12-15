@@ -46,10 +46,16 @@ input[type=range]{flex:1;accent-color:var(--ac);min-width:0}
 .via .fi{font-size:15px;color:var(--ac)}
 .escolha em{font-style:normal;font-size:11px;color:var(--ac)}
 #painel.mouse>.titulo{margin-top:6px}
+#painel .vazio{color:var(--fraco);padding:10px 4px;line-height:1.5}
 #painel>div.creditos{flex-direction:row;display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:24px;font-size:12px;color:var(--fraco)}
 .elo{background:none;border:0;color:inherit;text-decoration:underline;text-underline-offset:2px}
 .elo:hover{color:var(--txt)}
-.nova{background:var(--ac);color:var(--act);border:0;border-radius:var(--r);padding:3px 10px;font-size:12px}
+.nova{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:6px;background:var(--ac);color:var(--act);border:0;border-radius:var(--r);padding:3px 10px;font-size:12px}
+.nova .fi{font-size:12px}
+/* a newer version: a shine crosses the button from time to time */
+.nova::after{content:'';position:absolute;top:0;bottom:0;width:40%;left:-60%;background:linear-gradient(100deg,transparent,#ffffffa0,transparent);animation:brilhoNova 2.4s ease-in-out infinite}
+@keyframes brilhoNova{60%,100%{left:120%}}
+@media(prefers-reduced-motion:reduce){.nova::after{animation:none;display:none}}
 .ic{background:none;border:0;padding:2px 6px}
 .ic:active{transform:scale(.94)}
 </style>
@@ -74,11 +80,11 @@ function desenha(){
  const chave=k=>`<button class="sw ${m[k]?'on':''}" data-a="mouse" data-v="${k}"></button>`;
  const botao=(k,n)=>`<button class="marca ${m[k]?'on':''}" data-a="mouse" data-v="${k}">${n}</button>`;
  // mouse list: the selected one is what the settings below change
- const lista=(mouses||[]).slice();if(!lista.some(i=>i.nome===m.nome))lista.unshift({nome:m.nome,ligado:m.emUso===m.nome});
+ const lista=(mouses||[]).slice();if(m.nome&&!lista.some(i=>i.nome===m.nome))lista.unshift({nome:m.nome,ligado:m.emUso===m.nome});
  const meus=lista.map(i=>`<button class="ajuste escolha ${i.nome===m.nome?'sel':''}" data-a="escolher" data-v="${esc(i.nome)}">${ic('E962')}<span>${esc(i.nome)}<small>${!i.ligado?T('Desconectado','Disconnected'):i.via==='receptor'?T('Conectado pelo receptor','Connected through the receiver'):i.via==='bt'?T('Conectado por Bluetooth','Connected over Bluetooth'):T('Conectado','Connected')}${i.bateria!==undefined?` · ${T('bateria','battery')} ${i.bateria}%`:''}</small></span>${i.ligado&&i.nome===m.emUso?`<em>${T('em uso','in use')}</em>`:''}${i.ligado&&i.via?`<span class="via" title="${i.via==='bt'?'Bluetooth':T('Receptor USB','USB receiver')}">${ic(i.via==='bt'?'E702':'E88E')}</span>`:''}<i class="bola ${i.ligado?'viva':''}"></i></button>`).join('');
  pintar(`<div class="cab"><b>Mouse<small>${T('Toque num mouse para ajustar só ele','Click a mouse to adjust only that one')}</small></b><button class="ic" data-a="fechar" title="${T('Fechar','Close')}">${ic('E711')}</button></div>
   ${meus}
-  <div class="titulo">${T('Ajustes só do','Settings for')} ${esc(m.nome)}${T('',' only')}</div>
+  ${m.nome?`<div class="titulo">${T('Ajustes só do','Settings for')} ${esc(m.nome)}${T('',' only')}</div>
   ${linha('E767',T('Volume por volta','Volume per turn'),barra('volume',10,100,5,m.volume,'%'))}
   ${linha('E962',T('Força de rolagem','Scroll force'),barra('forca',1,100,1,m.forca,'%'),m.temForca?'':T('Este mouse não tem força ajustável','This mouse has no adjustable force'))}
   ${linha('E8B0',T('Velocidade do ponteiro','Pointer speed'),barra('dpi',400,/3S|Master 4/.test(m.nome)?8000:4000,50,m.dpi,''))}
@@ -86,13 +92,14 @@ function desenha(){
   ${linha('EC4A',T('Rolagem suave','Smooth scrolling'),chave('suave'))}
   ${linha('E72C',T('Soltar a catraca ao girar rápido','Free the wheel on a fast spin'),chave('soltar'))}
   ${m.soltar?linha('E916',T('Giro para soltar','Spin needed to free it'),barra('limiar',1,20,1,m.limiar,''),T('Menor = solta com menos força','Lower = frees with less force')):''}
-  ${linha('E8CB',T('Inverter volume','Invert volume'),chave('inverter'))}
+  ${linha('E8CB',T('Inverter volume','Invert volume'),chave('inverter'))}`:`<p class="vazio">${T('Nenhum MX Master encontrado. Ligue o mouse ou use "Adicionar dispositivo" para parear.','No MX Master found. Turn the mouse on or use "Add device" to pair it.')}</p>`}
   <div class="titulo">${T('Geral (vale para todos)','General (applies to all)')}</div>
   ${linha('E962',T('Controlar o mouse','Control the mouse'),chave('ligado'))}
   ${linha('E71D',T('Iniciar com o Windows','Start with Windows'),chave('inicia'))}
+  ${linha('E896',T('Atualizar sozinho','Update automatically'),chave('auto'),T('Instala versões novas quando a janela está fechada','Installs new versions while the window is closed'))}
   ${linha('E711',T('Fechar o Options+ sempre que ele abrir','Close Options+ whenever it opens'),chave('options'))}
   <button class="adicionar" data-a="adicionar">${ic('E710')} ${T('Adicionar dispositivo','Add device')}</button>
-  <div class="creditos">`+`<span>SimpleMouseControl ${E.versao} · ${T('por','by')} <button class="elo" data-a="projeto" title="${T('Abrir o projeto no GitHub','Open the project on GitHub')}">lealbbruno</button></span>`+(E.nova==='nova'?`<button class="nova" data-a="novaversao" title="${T('Abrir a página de download','Open the download page')}">${T('Atualizar','Update')}</button>`:E.nova==='procurando'?`<span>${T('Procurando...','Checking...')}</span>`:`<button class="elo" data-a="procurar">${E.nova==='atual'?T('Já é a versão mais nova','This is the latest version'):E.nova==='erro'?T('Não deu para verificar. Tentar de novo',"Couldn't check. Try again"):T('Procurar atualização','Check for updates')}</button>`)+'</div>');
+  <div class="creditos">`+`<span>SimpleMouseControl ${E.versao} · ${T('por','by')} <button class="elo" data-a="projeto" title="${T('Abrir o projeto no GitHub','Open the project on GitHub')}">lealbbruno</button></span>`+(E.nova==='baixando'?`<span>${T('Atualizando... abre de novo sozinho','Updating... opens again by itself')}</span>`:E.nova==='falhou'?`<button class="elo" data-a="novapagina">${T('Não deu para atualizar. Abrir a página de download',"Couldn't update. Open the download page")}</button>`:E.nova==='nova'?`<button class="nova" data-a="novaversao" title="${T('Baixa e instala a versão nova sozinho','Downloads and installs the new version by itself')}">${ic('E896')}${E.novaVersao?T('Atualizar para','Update to')+' '+esc(E.novaVersao):T('Atualizar','Update')}</button>`:E.nova==='procurando'?`<span>${T('Procurando...','Checking...')}</span>`:`<button class="elo" data-a="procurar">${E.nova==='atual'?T('Já é a versão mais nova','This is the latest version'):E.nova==='erro'?T('Não deu para verificar. Tentar de novo',"Couldn't check. Try again"):T('Procurar atualização','Check for updates')}</button>`)+'</div>');
  requestAnimationFrame(()=>enviar({a:'altura',v:Math.ceil(p.getBoundingClientRect().bottom+16)}));
 }
 // while the window is open, checks which mice are connected
@@ -109,7 +116,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')enviar({a:'fechar'})
 if(host){host.addEventListener('message',e=>{
  const d=e.data;
  if(d.abrir){enviar({a:'lista'});return}
- if(d.lista){mouses=d.itens.filter(i=>/MX/i.test(i.nome));desenha();return}
+ if(d.lista){mouses=d.itens.filter(i=>/MX Master/i.test(i.nome));desenha();return}
  E=d;desenha();
 });enviar({a:'pronto'})}
 </script>

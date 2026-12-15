@@ -15,6 +15,7 @@ It lives in the tray and opens with one click. No account, no telemetry.
 - **Smooth scrolling** and pointer speed
 - **Ratchet** that frees the wheel on a fast spin, with an adjustable release point
 - **Separate settings** for each mouse, with its connection and battery status
+- **Automatic updates**, which you can turn off
 
 ## Supported mice
 
@@ -27,7 +28,7 @@ It lives in the tray and opens with one click. No account, no telemetry.
 
 ## Install
 
-Download `SimpleMouseControl-Setup.exe` from [Releases](https://github.com/lealbbruno/SimpleMouseControl/releases/latest) and run it. It installs for your user only, with no administrator rights.
+Download `SimpleMouseControl-Setup.exe` from [Releases](https://github.com/lealbbruno/SimpleMouseControl/releases/latest) and run it. It installs for your user only, with no administrator rights. After that, new versions install by themselves.
 
 The program is not digitally signed, so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**.
 
@@ -38,7 +39,7 @@ Requires 64-bit Windows 11 with the WebView2 Runtime, which Windows 11 already i
 - Logi Options+ may compete for the mouse buttons. Uninstall it or turn on **Close Options+ whenever it opens**.
 - The program adds itself to the Windows startup the first time it runs. Turn that off in the window or by right-clicking the tray icon.
 - Firmware updates, Flow, per-app profiles and MX Master 4 haptics are not supported.
-- Once a day it asks GitHub whether there is a newer version and, if so, shows an **Update** button that opens the download page. You can also check by hand at the bottom of the window. Nothing is installed by itself. To update, run the new installer; your settings are kept.
+- Every hour, and when the window opens, it asks GitHub whether there is a newer version. With **Update automatically** on (the default), the new version installs while the window is closed and the program comes back in the tray. Otherwise an **Update** button installs it with one click. Your settings are kept.
 - Settings and log are stored in `%LOCALAPPDATA%\SimpleMouseControl`. Uninstalling keeps them.
 
 ## Build
