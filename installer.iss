@@ -1,6 +1,6 @@
 ﻿; Creates app-Setup.exe in the dist folder. Build the program first with build.ps1.
 #define App "SimpleMouseControl"
-#define Version "1.0.4"
+#define Version "1.0.5"
 ; ISCC /DPreview creates a version that only shows the screens: it installs, closes and changes nothing
 
 [Setup]
@@ -161,9 +161,21 @@ begin
 end;
 #else
 // the program lives in the tray, so it has to be closed before its files are replaced or removed
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle; external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Event: THandle): Boolean; external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean; external 'CloseHandle@kernel32.dll stdcall';
+
 procedure CloseApp;
-var Code: Integer;
+var Code: Integer; Event: THandle;
 begin
+  // running as administrator (used with Mouse without Borders), only the program itself can close
+  Event := OpenEvent(2, False, '{#App}Sair');
+  if Event <> 0 then
+  begin
+    SetEvent(Event);
+    CloseHandle(Event);
+    Sleep(3000);
+  end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im {#App}.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(500);
 end;
@@ -175,11 +187,15 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     CloseApp;
     // the program adds itself to the Windows startup; settings in %LOCALAPPDATA%\{#App} are kept
+    // the task that opens it as administrator; removing it needs permission
+    if Exec(ExpandConstant('{sys}\schtasks.exe'), ExpandConstant('/query /tn "{#App} ({username})"'), '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+      ShellExec('runas', ExpandConstant('{sys}\schtasks.exe'), ExpandConstant('/delete /f /tn "{#App} ({username})"'), '', SW_HIDE, ewWaitUntilTerminated, Code);
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#App}');
     // tells the program, if installed again, to add itself to the startup once more
     if DirExists(ExpandConstant('{localappdata}\{#App}')) then

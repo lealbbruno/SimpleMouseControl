@@ -95,7 +95,7 @@ function desenha(){
   ${linha('E8CB',T('Inverter volume','Invert volume'),chave('inverter'))}`:`<p class="vazio">${T('Nenhum MX Master encontrado. Ligue o mouse ou use "Adicionar dispositivo" para parear.','No MX Master found. Turn the mouse on or use "Add device" to pair it.')}</p>`}
   <div class="titulo">${T('Geral (vale para todos)','General (applies to all)')}</div>
   ${linha('E962',T('Controlar o mouse','Control the mouse'),chave('ligado'))}
-  ${linha('E71D',T('Iniciar com o Windows','Start with Windows'),chave('inicia'))}
+  ${linha('E71D',T('Iniciar com o Windows','Start with Windows'),chave('inicia'),m.admin?T('Em modo administrador','In administrator mode'):m.inicia&&m.bordas?T('Desligue e ligue de novo para abrir em modo administrador','Turn off and on again to open in administrator mode'):'')}
   ${linha('E896',T('Atualizar sozinho','Update automatically'),chave('auto'),T('Instala versões novas quando a janela está fechada','Installs new versions while the window is closed'))}
   ${linha('E711',T('Fechar o Options+ sempre que ele abrir','Close Options+ whenever it opens'),chave('options'))}
   <button class="adicionar" data-a="adicionar">${ic('E710')} ${T('Adicionar dispositivo','Add device')}</button>
@@ -107,7 +107,8 @@ setInterval(()=>{if(document.visibilityState==='visible'){enviar({a:'atualizar'}
 document.addEventListener('contextmenu',e=>e.preventDefault());
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b||!b.dataset.a)return;
- if(b.dataset.a==='mouse'){b.classList.toggle('on');enviar({a:'mouse',m:E.nome,k:b.dataset.v,v:''});return}
+ if(b.dataset.a==='mouse'){b.classList.toggle('on');anterior=''; // drawn again even if nothing changed (permission denied)
+  enviar({a:'mouse',m:E.nome,k:b.dataset.v,v:''});return}
  enviar({a:b.dataset.a,v:b.dataset.v});
 });
 document.addEventListener('input',e=>{if(e.target.dataset.m)e.target.nextElementSibling.textContent=e.target.value+e.target.dataset.fim});

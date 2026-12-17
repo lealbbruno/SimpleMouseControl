@@ -38,6 +38,7 @@ Requires 64-bit Windows 11 with the WebView2 Runtime, which Windows 11 already i
 
 - Logi Options+ may compete for the mouse buttons. Uninstall it or turn on **Close Options+ whenever it opens**.
 - The program adds itself to the Windows startup the first time it runs. Turn that off in the window or by right-clicking the tray icon.
+- Using [Mouse without Borders](https://learn.microsoft.com/windows/powertoys/mouse-without-borders)? If scrolling or play and pause don't reach the other PC, turn **Start with Windows** off and on again while it is running. The program then opens as administrator, through a scheduled task, and Windows asks for permission only once. Without Mouse without Borders, administrator rights are never used.
 - Firmware updates, Flow, per-app profiles and MX Master 4 haptics are not supported.
 - Every hour, and when the window opens, it asks GitHub whether there is a newer version. With **Update automatically** on (the default), the new version installs while the window is closed and the program comes back in the tray. Otherwise an **Update** button installs it with one click. Your settings are kept.
 - Settings and log are stored in `%LOCALAPPDATA%\SimpleMouseControl`. Uninstalling keeps them.

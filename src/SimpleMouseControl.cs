@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -22,8 +23,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -40,6 +41,8 @@ static class Idioma
 static class Nativo
 {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string nome);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool ChangeWindowMessageFilter(int msg, int acao);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string classe, string titulo);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr depois, int x, int y, int cx, int cy, uint flags);
@@ -613,6 +616,79 @@ static class MouseLogi
     }
 }
 
+/* Mouse without Borders: that program runs as administrator, and Windows blocks simulated scrolling and keys
+   sent to it by a regular program. When it is in use, "Start with Windows" uses a scheduled task, which opens this one
+   as administrator without asking every time */
+static class Tarefa
+{
+    static readonly string Nome = "SimpleMouseControl (" + Environment.UserName + ")"; // the installer uses the same name
+    public static readonly bool Admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+    public static volatile bool Existe;
+
+    // is Mouse without Borders running as administrator? (the one in PowerToys usually isn't, and then nothing is needed)
+    public static bool Precisa()
+    {
+        bool sim = false;
+        foreach (var nome in new[] { "MouseWithoutBorders", "PowerToys.MouseWithoutBorders" })
+            foreach (var p in Process.GetProcessesByName(nome))
+                using (p)
+                    try { var h = p.Handle; sim |= Admin; } // as administrator there is no way to be refused: assumes it is
+                    catch (System.ComponentModel.Win32Exception) { sim = true; } // refused: it has more rights than this program
+                    catch (InvalidOperationException) { } // just closed
+        return sim;
+    }
+    static bool certa; // points to the copy running now
+
+    static dynamic Pegar()
+    {
+        dynamic s = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")); s.Connect();
+        try { return s.GetFolder("\\").GetTask(Nome); } catch (FileNotFoundException) { return null; }
+    }
+    public static void Ler()
+    {
+        try
+        {
+            dynamic t = Pegar(); string xml = t == null ? "" : (string)t.Xml;
+            Existe = t != null && (bool)t.Enabled;
+            certa = xml.Contains("<Command>" + Comando + "</Command>") && xml.Contains("--tarefa");
+        }
+        catch (Exception e) { Existe = false; Log.Escrever("task: " + e.Message); }
+    }
+    static string Comando { get { return System.Security.SecurityElement.Escape("\"" + Application.ExecutablePath + "\"").Replace("&quot;", "\"").Replace("&apos;", "'"); } }
+
+    public static bool Rodar()
+    {
+        try { dynamic t = Pegar(); if (t == null) return false; t.Run(null); return true; }
+        catch (Exception e) { Log.Escrever("task: " + e.Message); return false; }
+    }
+    // after an update to another folder, the task follows the copy running now
+    public static void Conferir() { if (Admin && Existe && !certa) Criar(); }
+
+    public static bool Criar()
+    {
+        string sid = WindowsIdentity.GetCurrent().User.Value, arquivo = Path.Combine(Log.Pasta, "task.xml");
+        File.WriteAllText(arquivo, "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<RegistrationInfo><Description>Opens SimpleMouseControl as administrator, to work with Mouse without Borders</Description></RegistrationInfo>" +
+            "<Triggers><LogonTrigger><UserId>" + sid + "</UserId></LogonTrigger></Triggers>" +
+            "<Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>" +
+            "<Settings><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
+            "<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd></IdleSettings><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>" +
+            "<Actions Context=\"Author\"><Exec><Command>" + Comando + "</Command><Arguments>--tarefa</Arguments></Exec></Actions></Task>", Encoding.Unicode);
+        try { return Agendador("/create /f /tn \"" + Nome + "\" /xml \"" + arquivo + "\"") && Existe; }
+        finally { File.Delete(arquivo); }
+    }
+    public static bool Apagar() { return Agendador("/delete /f /tn \"" + Nome + "\"") && !Existe; }
+
+    // Windows asks for permission, unless this program already runs as administrator
+    static bool Agendador(string args)
+    {
+        var i = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args) { WindowStyle = ProcessWindowStyle.Hidden, UseShellExecute = !Admin, CreateNoWindow = true };
+        if (!Admin) i.Verb = "runas";
+        try { using (var p = Process.Start(i)) { p.WaitForExit(); if (p.ExitCode != 0) Log.Escrever("task: schtasks ended with code " + p.ExitCode); Ler(); return p.ExitCode == 0; } }
+        catch (System.ComponentModel.Win32Exception e) { Log.Escrever("task: " + e.Message); return false; } // the person said no
+    }
+}
+
 class Janela : Form
 {
     public const string NOME = "SimpleMouseControl";
@@ -649,11 +725,7 @@ class Janela : Form
         menu.Items.AddRange(new ToolStripItem[] { titulo, new ToolStripSeparator() });
         menu.Items.Add(Idioma.T("Abrir", "Open"), null, (s, e) => Abrir());
         menu.Items.AddRange(new ToolStripItem[] { ligado, iniciar });
-        menu.Items.Add(Idioma.T("Sair", "Exit"), null, (s, e) =>
-        {
-            MouseLogi.Ligado = false; Thread.Sleep(1500); // time to put the buttons back to normal
-            bandeja.Visible = false; Application.Exit();
-        });
+        menu.Items.Add(Idioma.T("Sair", "Exit"), null, (s, e) => Sair());
         menu.Opening += (s, e) =>
         {
             MouseLogi.Info info; string nome = MouseLogi.Atual(out info);
@@ -695,9 +767,9 @@ class Janela : Form
                 {
                     Hide();
                     string desinstalado = Path.Combine(Log.Pasta, "uninstalled");
-                    if (!config.ContainsKey("iniciou") || File.Exists(desinstalado)) { IniciarComWindows(true); config["iniciou"] = true; Salvar(); }
+                    if (!config.ContainsKey("iniciou") || File.Exists(desinstalado)) { EntradaComum(true); config["iniciou"] = true; Salvar(); }
                     try { File.Delete(desinstalado); } catch { }
-                    if (Inicia()) IniciarComWindows(true); // the copy running now is the one Windows starts (after an update to another folder)
+                    if (Tarefa.Existe) Tarefa.Conferir(); else if (Inicia()) EntradaComum(true); // the copy running now is the one Windows starts (after an update to another folder)
                 }
                 Atualizacao.Sozinho = () => (bool)Invoke((Func<bool>)(() => Global("auto", true) && !Visible)); // "Update automatically", window closed
                 if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
@@ -727,8 +799,19 @@ class Janela : Form
     void Salvar() { File.WriteAllText(arquivo, json.Serialize(config)); }
     static Dic D(object o) { return (Dic)o; }
     bool Global(string c, bool padrao) { return config.ContainsKey(c) ? Convert.ToBoolean(config[c]) : padrao; }
-    static bool Inicia() { using (var k = Registry.CurrentUser.OpenSubKey(RUN)) return k.GetValue(NOME) != null; }
-    static void IniciarComWindows(bool sim)
+    static bool Inicia() { if (Tarefa.Existe) return true; using (var k = Registry.CurrentUser.OpenSubKey(RUN)) return k != null && k.GetValue(NOME) != null; }
+    void IniciarComWindows(bool sim)
+    {
+        if (!sim) { if (!Tarefa.Existe || Tarefa.Apagar()) EntradaComum(false); return; }
+        // permission denied: starts the regular way
+        if (!Tarefa.Precisa() || !Tarefa.Criar()) { EntradaComum(true); return; }
+        EntradaComum(false); // a second entry would open it without administrator
+        if (Tarefa.Admin) return;
+        // opens again, now through the task
+        Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--esperar " + Process.GetCurrentProcess().Id + " --open") { UseShellExecute = false });
+        BeginInvoke((Action)Sair);
+    }
+    static void EntradaComum(bool sim)
     {
         using (var k = Registry.CurrentUser.CreateSubKey(RUN)) // a new Windows profile may not have the key yet
             if (sim) k.SetValue(NOME, "\"" + Application.ExecutablePath + "\""); else k.DeleteValue(NOME, false);
@@ -766,7 +849,17 @@ class Janela : Form
     {
         if (k == "ligado") config["ligado"] = !Global("ligado", true);
         else if (k == "options") config["options"] = !Global("options", false);
-        else if (k == "inicia") IniciarComWindows(!Inicia());
+        else if (k == "inicia")
+        {
+            // in the background: Windows may ask for permission
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { lock (RUN) IniciarComWindows(!Inicia()); }
+                catch (Exception e) { Log.Escrever("start: " + e.Message); }
+                BeginInvoke((Action)Enviar);
+            });
+            return;
+        }
         else if (k == "auto") config["auto"] = !Global("auto", true);
         else
         {
@@ -784,6 +877,14 @@ class Janela : Form
         Salvar(); CarregarMouse(); Enviar();
     }
 
+    public void Sair()
+    {
+        MouseLogi.Ligado = false; Thread.Sleep(1500); // time to put the buttons back to normal
+        bandeja.Visible = false; Application.Exit();
+    }
+    // through Explorer: as administrator, the browser would open as administrator too
+    static void AbrirPagina(string url) { Process.Start("explorer.exe", "\"" + url + "\""); }
+
     /* talking to the page */
     void Enviar()
     {
@@ -797,7 +898,7 @@ class Janela : Form
             { "temForca", visto != null ? visto.Forca : nome.Contains("MX Master 4") }, { "temPolegar", visto != null ? visto.Polegar : nome.Contains("MX Master 4") },
             { "dpi", a.Dpi }, { "volume", a.Volume }, { "forca", a.Forca }, { "limiar", a.Limiar },
             { "gestos", a.Gestos }, { "topo", a.Topo }, { "polegar", a.Polegar }, { "suave", a.Suave }, { "soltar", a.Soltar }, { "inverter", a.Inverter },
-            { "inicia", Inicia() }, { "options", MouseLogi.FecharOptions }, { "ligado", Global("ligado", true) } }));
+            { "inicia", Inicia() }, { "admin", Tarefa.Existe }, { "bordas", !Tarefa.Existe && Tarefa.Precisa() }, { "options", MouseLogi.FecharOptions }, { "ligado", Global("ligado", true) } }));
     }
     // in the background so the window doesn't freeze
     void EnviarLista()
@@ -836,9 +937,9 @@ class Janela : Form
             else if (a == "escolher") { escolhido = v; Enviar(); }
             else if (a == "adicionar") { Process.Start("DevicePairingWizard.exe"); Esconder(); }
             else if (a == "procurar") Atualizacao.ProcurarAgora(() => BeginInvoke((Action)Enviar));
-            else if (a == "projeto") { Process.Start(Atualizacao.PROJETO); Esconder(); }
+            else if (a == "projeto") { AbrirPagina(Atualizacao.PROJETO); Esconder(); }
             else if (a == "novaversao") Atualizacao.Instalar(() => BeginInvoke((Action)Enviar));
-            else if (a == "novapagina") { Process.Start(Atualizacao.PAGINA); Esconder(); }
+            else if (a == "novapagina") { AbrirPagina(Atualizacao.PAGINA); Esconder(); }
             else if (a == "fechar") Esconder();
         }
         catch (Exception e) { Log.Escrever("message " + texto + ": " + e); }
@@ -862,7 +963,7 @@ class Janela : Form
         escolhido = null; Enviar();
         Mostrar(); Nativo.PegarFoco(Handle); web.Focus();
     }
-    public void AbrirPeloAtalho() { if (pronto) BeginInvoke((Action)Abrir); }
+    public void AbrirPeloAtalho() { if (pronto) BeginInvoke((Action)Abrir); else AbrirAoIniciar = true; } // still starting: opens as soon as it is ready
     int Escala(int px) { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)(px * g.DpiX / 96f); }
     void Posicionar()
     {
@@ -910,6 +1011,21 @@ static class Programa
     [STAThread]
     static void Main(string[] args)
     {
+        int esperar = Array.IndexOf(args, "--esperar");
+        if (esperar >= 0) try { Process.GetProcessById(int.Parse(args[esperar + 1])).WaitForExit(15000); } catch (ArgumentException) { } // already closed
+        bool mostrar = Array.IndexOf(args, "--open") >= 0, fotografar = args.Length > 1 && args[0] == "--teste";
+        Tarefa.Ler();
+        // with Mouse without Borders, the task opens the program as administrator
+        if (Tarefa.Existe && !Tarefa.Admin && !fotografar && Array.IndexOf(args, "--tarefa") < 0 && !Aberto() && Tarefa.Rodar())
+        {
+            for (int i = 0; mostrar && i < 100; i++)
+            {
+                EventWaitHandle pronto;
+                if (EventWaitHandle.TryOpenExisting("SimpleMouseControlAbrir", out pronto)) { pronto.Set(); break; }
+                Thread.Sleep(100);
+            }
+            return;
+        }
         bool primeiro;
         using (var trava = new Mutex(true, "SimpleMouseControl", out primeiro))
         {
@@ -917,16 +1033,28 @@ static class Programa
             var abrir = new EventWaitHandle(false, EventResetMode.AutoReset, "SimpleMouseControlAbrir");
             if (!primeiro) { abrir.Set(); return; }
             Nativo.SetProcessDPIAware();
+            // as administrator, Windows would block the notice that the taskbar is ready (sign-in, Explorer restarted) and the tray icon would be missing
+            if (Tarefa.Admin && !Nativo.ChangeWindowMessageFilter(Nativo.RegisterWindowMessage("TaskbarCreated"), 1)) Log.Escrever("tray: taskbar notice not allowed, error " + Marshal.GetLastWin32Error());
             Application.EnableVisualStyles();
-            string teste = args.Length > 1 && args[0] == "--teste" ? args[1] : null;
-            var j = new Janela(teste) { AbrirAoIniciar = Array.IndexOf(args, "--open") >= 0 };
+            string teste = fotografar ? args[1] : null;
+            var j = new Janela(teste) { AbrirAoIniciar = mostrar };
             j.Show();
             if (teste == null)
             {
                 var ouvir = new Thread(() => { while (true) { abrir.WaitOne(); j.AbrirPeloAtalho(); } });
                 ouvir.IsBackground = true; ouvir.Start();
+                // the installer asks it to close: without administrator it couldn't end a program that has it
+                var fechar = new EventWaitHandle(false, EventResetMode.AutoReset, "SimpleMouseControlSair");
+                var sair = new Thread(() => { fechar.WaitOne(); j.BeginInvoke((Action)j.Sair); });
+                sair.IsBackground = true; sair.Start();
             }
             Application.Run(new ApplicationContext());
         }
+    }
+    static bool Aberto()
+    {
+        Mutex m;
+        if (!Mutex.TryOpenExisting("SimpleMouseControl", out m)) return false;
+        m.Dispose(); return true;
     }
 }

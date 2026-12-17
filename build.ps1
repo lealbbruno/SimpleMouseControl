@@ -38,6 +38,6 @@ if ($missing.Count) {
     /r:"$app\Microsoft.Web.WebView2.Core.dll" /r:"$app\Microsoft.Web.WebView2.WinForms.dll" `
     /r:"$fw\System.Runtime.dll" /r:"$fw\System.Runtime.WindowsRuntime.dll" `
     /r:"$env:WINDIR\System32\WinMetadata\Windows.Devices.winmd" /r:"$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd" /r:"$env:WINDIR\System32\WinMetadata\Windows.Media.winmd" /r:"$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd" `
-    /r:System.Web.Extensions.dll `
+    /r:System.Web.Extensions.dll /r:Microsoft.CSharp.dll /r:System.Core.dll `
     "$src\SimpleMouseControl.cs"
 exit $LASTEXITCODE
