@@ -23,8 +23,8 @@ using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("SimpleMouseControl")]
 [assembly: AssemblyProduct("SimpleMouseControl")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
 
 /* Portuguese when Windows is in Portuguese, English everywhere else (--lang en or --lang pt forces one) */
 static class Idioma
@@ -695,13 +695,13 @@ class Janela : Form
     const string TEMA_WIN = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const string RUN = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    readonly WebView2 web = new WebView2();
+    WebView2 web = new WebView2();
     readonly NotifyIcon bandeja = new NotifyIcon();
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly string arquivo = Path.Combine(Log.Pasta, "config.json");
     readonly string teste;
     Dic config = new Dic();
-    bool pronto, animando; DateTime escondidoEm = DateTime.MinValue;
+    bool pronto, carregando, webUsado, animando; DateTime escondidoEm = DateTime.MinValue;
     string escolhido; // mouse being adjusted (null = the one in use)
     public bool AbrirAoIniciar;
 
@@ -738,7 +738,7 @@ class Janela : Form
         bandeja.MouseUp += (s, e) =>
         {
             if (e.Button != MouseButtons.Left || (DateTime.Now - escondidoEm).TotalMilliseconds <= 350) return;
-            if (Visible) Esconder(); else Abrir();
+            if (pronto && Visible) Esconder(); else Abrir();
         };
         Deactivate += (s, e) =>
         {
@@ -751,28 +751,18 @@ class Janela : Form
             };
             t.Start();
         };
-        Shown += async (s, e) =>
+        Shown += (s, e) =>
         {
             try
             {
-                var amb = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Log.Pasta, "webview"));
-                await web.EnsureCoreWebView2Async(amb);
-                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                web.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                web.CoreWebView2.WebMessageReceived += (a, m) => Receber(m.TryGetWebMessageAsString());
-                web.CoreWebView2.NavigationStarting += (a, n) => { if (n.Uri.StartsWith("http")) n.Cancel = true; };
-                using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("mouse.html"), Encoding.UTF8))
-                    web.NavigateToString(r.ReadToEnd().Replace("<html lang=\"en\">", Idioma.PT ? "<html lang=\"pt-BR\">" : "<html lang=\"en\">"));
+                // the mouse first: it works even if the window can't be created
                 if (teste == null)
                 {
-                    Hide();
                     string desinstalado = Path.Combine(Log.Pasta, "uninstalled");
                     if (!config.ContainsKey("iniciou") || File.Exists(desinstalado)) { EntradaComum(true); config["iniciou"] = true; Salvar(); }
                     try { File.Delete(desinstalado); } catch { }
                     if (Tarefa.Existe) Tarefa.Conferir(); else if (Inicia()) EntradaComum(true); // the copy running now is the one Windows starts (after an update to another folder)
                 }
-                Atualizacao.Sozinho = () => (bool)Invoke((Func<bool>)(() => Global("auto", true) && !Visible)); // "Update automatically", window closed
-                if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
                 CarregarMouse();
                 MouseLogi.Iniciar(); RodaLateral.Iniciar();
                 var fecha = new Timer(); fecha.Interval = 5000;
@@ -783,9 +773,55 @@ class Janela : Form
                         try { pr.Kill(); } catch (Exception x) { Log.Escrever("options: " + x.Message); }
                 };
                 fecha.Start();
+                Atualizacao.Sozinho = () => (bool)Invoke((Func<bool>)(() => Global("auto", true) && !(pronto && Visible))); // "Update automatically", window closed
+                if (teste == null) Atualizacao.Iniciar(() => BeginInvoke((Action)Enviar));
             }
-            catch (Exception x) { Log.Escrever("startup: " + x); MessageBox.Show(x.Message, NOME); Application.Exit(); }
+            catch (Exception x) { Log.Escrever("startup: " + x); MessageBox.Show(x.Message, NOME); Application.Exit(); return; }
+            CarregarTela(10);
         };
+    }
+
+    /* the page. Right after sign-in WebView2 may fail to start (0x80070490), so it is tried again for about a minute;
+       after that, opening the window tries once more */
+    async void CarregarTela(int tentativas)
+    {
+        if (carregando) return;
+        carregando = true;
+        for (int i = 1; ; i++)
+        {
+            Exception erro;
+            try { await CriarTela(); if (i > 1) Log.Escrever("window: ready on attempt " + i); return; }
+            catch (Exception x) { erro = x; }
+            Log.Escrever("window: attempt " + i + ": " + (i == 1 ? erro.ToString() : erro.Message));
+            if (teste != null) { Application.Exit(); return; }
+            Hide();
+            if (i >= tentativas)
+            {
+                carregando = false;
+                if (AbrirAoIniciar) { AbrirAoIniciar = false; MessageBox.Show(erro.Message, NOME); } // only if the person asked for the window
+                return;
+            }
+            await System.Threading.Tasks.Task.Delay(Math.Min(i * 2000, 10000));
+        }
+    }
+    async System.Threading.Tasks.Task CriarTela()
+    {
+        if (webUsado) // a control that failed can't be trusted: starts from a new one
+        {
+            Controls.Remove(web); web.Dispose();
+            web = new WebView2 { Dock = DockStyle.Fill }; Controls.Add(web);
+            var h = web.Handle; // the window is hidden, and Windows Forms wouldn't create it yet
+        }
+        webUsado = true;
+        var amb = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Log.Pasta, "webview"));
+        await web.EnsureCoreWebView2Async(amb);
+        web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+        web.CoreWebView2.Settings.AreDevToolsEnabled = false;
+        web.CoreWebView2.WebMessageReceived += (a, m) => Receber(m.TryGetWebMessageAsString());
+        web.CoreWebView2.NavigationStarting += (a, n) => { if (n.Uri.StartsWith("http")) n.Cancel = true; };
+        using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("mouse.html"), Encoding.UTF8))
+            web.NavigateToString(r.ReadToEnd().Replace("<html lang=\"en\">", Idioma.PT ? "<html lang=\"pt-BR\">" : "<html lang=\"en\">"));
+        if (teste == null) Hide();
     }
 
     /* configuration */
@@ -959,11 +995,12 @@ class Janela : Form
     /* opening and closing */
     public void Abrir()
     {
-        if (!pronto || Visible) return;
+        if (!pronto) { AbrirAoIniciar = true; CarregarTela(3); return; } // still starting: opens as soon as it is ready
+        if (Visible) return;
         escolhido = null; Enviar();
         Mostrar(); Nativo.PegarFoco(Handle); web.Focus();
     }
-    public void AbrirPeloAtalho() { if (pronto) BeginInvoke((Action)Abrir); else AbrirAoIniciar = true; } // still starting: opens as soon as it is ready
+    public void AbrirPeloAtalho() { BeginInvoke((Action)Abrir); }
     int Escala(int px) { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return (int)(px * g.DpiX / 96f); }
     void Posicionar()
     {
